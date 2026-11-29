@@ -417,6 +417,11 @@ class Panel(QtWidgets.QWidget):
                                 tip='race.sh 실제 주행. 출발은 조이스틱 B (또는 아래 출발)')
         self.b_mapping = self._btn('맵핑 시작', lambda: self.start('mapping'),
                                    tip='drive.sh mapping — 조이스틱으로 천천히 1~2 바퀴')
+        self.b_manual = self._btn('수동 주행', lambda: self.start('manual'),
+                                  tip='drive.sh joy — 조이스틱 수동 조종만 (mocap·MPC 없음)')
+        self.b_pathrec = self._btn('경로 기록 주행', lambda: self.start('pathrec'), GREEN,
+                                   tip='drive.sh pathrec — 수동 주행 + mocap 위치 기록.\n조이스틱 X = 기록 시작, Y = 정지·저장\n'
+                                       '(src/mlcs_mpc/waypoints/path_<시각>.csv → ./drive.sh laptrack 으로 트랙)')
         self.b_int = self._btn('정지 (Ctrl+C)', self.interrupt, YELLOW,
                                tip='젯슨 화면에 Ctrl+C — drive.sh 가 차를 세우고 정리하며 내린다')
         self.b_kill = self._btn('강제 종료', self.force_stop,
@@ -429,8 +434,9 @@ class Panel(QtWidgets.QWidget):
                                  tip='./drive.sh quiet — 젯슨의 VS Code·크롬·RViz 를 닫아 CPU 를 주행에 몰아준다\n'
                                      '(주행 시작·맵핑 시작은 자동으로 한다. ROS 노드는 건드리지 않음)')
         for i, b in enumerate([self.b_bench, self.b_race, self.b_mapping,
-                               self.b_int, self.b_kill, self.b_go,
-                               self.b_rviz, self.b_term, self.b_quiet]):
+                               self.b_manual, self.b_pathrec, self.b_go,
+                               self.b_int, self.b_kill, self.b_rviz,
+                               self.b_term, self.b_quiet]):
             g.addWidget(b, 2 + i // 3, i % 3)
         return box
 
@@ -965,7 +971,7 @@ class Panel(QtWidgets.QWidget):
                 '★ 실제로 달립니다.\n\n트랙이 비었고, 조이스틱(LB·START)이 손에 있나요?\n'
                 '출발은 조이스틱 B 또는 이 창의 "출발".'):
             return
-        if what == 'mapping' and self.st.get('session') == '1':
+        if what in ('mapping', 'manual', 'pathrec') and self.st.get('session') == '1':
             return self.warn('이미 실행 중인 것이 있어요. 먼저 정지하세요.')
         self.remote(['start', what])
         self.tabs.setCurrentWidget(self.logs['screen'])

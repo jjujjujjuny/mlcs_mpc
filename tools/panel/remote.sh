@@ -179,7 +179,9 @@ start)
         bench)   cmd="MLCS_RACE_BENCH=1 ./race.sh" ;;
         race)    cmd="./race.sh" ;;
         mapping) cmd="./drive.sh mapping" ;;
-        *) echo "✗ start bench|race|mapping"; exit 1 ;;
+        manual)  cmd="./drive.sh joy" ;;
+        pathrec) cmd="./drive.sh pathrec" ;;
+        *) echo "✗ start bench|race|mapping|manual|pathrec"; exit 1 ;;
     esac
     if tmux has-session -t race 2>/dev/null; then
         # 끝나고 화면만 남은 세션(mode=ended)은 치우고 새로 시작한다
@@ -191,7 +193,7 @@ start)
         fi
     fi
     # 주행·맵핑은 젯슨 데스크톱의 무거운 프로그램 (VS Code·크롬·RViz) 을 먼저 닫는다 — CPU 를 주행에 (2026-11-12)
-    if [ "$what" = race ] || [ "$what" = mapping ]; then
+    if [ "$what" = race ] || [ "$what" = mapping ] || [ "$what" = pathrec ]; then
         "$ROOT/drive.sh" quiet 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tail -2
     fi
     echo "$what" > "$MODE_FILE"

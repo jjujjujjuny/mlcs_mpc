@@ -29,6 +29,7 @@
 #     ./drive.sh preview <이름>      트랙 프리뷰 그림 (배치 + 곡률)
 #     ./drive.sh trackinfo [파일]    트랙 기하 + 안전 여유 점검 (주행 없음)
 #     ./drive.sh record <이름>       조이스틱으로 몰면서 웨이포인트 기록
+#     ./drive.sh pathrec             수동 주행 + 조이스틱 X 기록 시작 / Y 정지 (제어판 '경로 기록 주행')
 #     ./drive.sh laptrack <기록>     그 기록 한 바퀴 → 트랙 (★ 권장)
 #     ./drive.sh checkstate [초]     기록 전에 /mpc/state 가 멀쩡한지 점검
 #     ./drive.sh cleanlog [로그...]  주행 로그에서 mocap 불량 구간 제거 → clean/
@@ -1330,6 +1331,25 @@ log)
     arm_cleanup
     LOGDATA=1
     joy_session "${1:-}"
+    ;;
+
+pathrec)
+    # 수동 주행 + 조이스틱 X/Y 로 경로 기록 시작·정지 (tools/path_recorder.py, 11-29). 제어판 '경로 기록 주행'
+    load_ros; require_ws_pkg mlcs_mpc
+    arm_cleanup
+    start_natnet
+    start_bringup
+    start_mocap_bridge
+    ensure_single_state_publisher
+    wait_for_state
+    PR_LOG="$(run_log pathrec)"
+    python3 "$SCRIPT_DIR/tools/path_recorder.py" >"$PR_LOG" 2>&1 &
+    PIDS="$PIDS $!"
+    sleep 1
+    log "경로 기록 주행 — ${GRN}X = 기록 시작, Y = 정지·저장${RST} (src/mlcs_mpc/waypoints/path_<시각>.csv)"
+    echo "    저장 뒤: ./drive.sh laptrack path_<시각>  → 트랙 (한 바퀴 이상 돌 것)"
+    echo "    기록 상태: tail -f $PR_LOG"
+    joy_session ""
     ;;
 
 record)
