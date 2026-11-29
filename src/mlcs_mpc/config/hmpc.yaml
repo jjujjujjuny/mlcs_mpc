@@ -153,6 +153,7 @@
     slow_speed: 0.4
     max_bad_solves: 3
     state_timeout: 0.2
+    mocap_auto_resume: 0.5  # mocap 무효가 이 안에 풀리면 B 없이 재개 (11-29). 0 = 늘 B
     vesc_timeout: 0.3
     # 부하 측정에서 33 ms 를 넘은 것은 코어를 빼앗겼을 때다. 솔버를 이 코어에 묶는다.
     solver_core: 5

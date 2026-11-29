@@ -239,6 +239,7 @@ class HmpcNode(Node):
         d('hyper_v_min', 0.0)
         d('hyper_blend', 0.0)
         d('state_timeout', 0.2)
+        d('mocap_auto_resume', 0.5)     # 11-29: mocap 무효가 이 시간 (s) 안에 풀리면 B 없이 자율 재개 (0 = 늘 B)
         d('vesc_timeout', 0.3)
         d('require_enable', True)
         d('bench', False)
@@ -291,6 +292,8 @@ class HmpcNode(Node):
         self.friction = float(gp('friction'))
         self.erpm_gain = float(gp('erpm_gain'))
         self.state_timeout = float(gp('state_timeout'))
+        self.auto_resume = float(gp('mocap_auto_resume'))
+        self.mocap_bad_t0 = None
         self.vesc_timeout = float(gp('vesc_timeout'))
         self.solve_timeout = float(gp('solve_timeout'))
         # 초기 추측을 다시 까는 첫 요청은 평소보다 오래 걸린다. 이때 차는 서 있다.
@@ -610,7 +613,16 @@ class HmpcNode(Node):
             # 끊긴 동안 LB 를 눌러 자율로 넘겨도 풀리지 않는다. 복구를 보고 다시 넘겨야 한다.
             if self.enabled and not self.manual:
                 self.mocap_lost = True
+                if self.mocap_bad_t0 is None:
+                    self.mocap_bad_t0 = now
             return mocap
+        if self.mocap_bad_t0 is not None:
+            # 11-29: 짧은 끊김 (mocap_auto_resume 안) 이면 B 없이 바로 재개. 길면 예전처럼 사람이 확인
+            dur = now - self.mocap_bad_t0
+            self.mocap_bad_t0 = None
+            if self.mocap_lost and dur < self.auto_resume:
+                self.mocap_lost = False
+                self.get_logger().info(f'mocap {dur * 1000:.0f} ms 무효 뒤 복구 — 자율 재개 (mocap_auto_resume {self.auto_resume} s)')
         if self.mocap_lost:
             return 'mocap 불량 뒤 대기 — LB 두 번 또는 B'
         if self.t_vesc is None or now - self.t_vesc > self.vesc_timeout:

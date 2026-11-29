@@ -131,6 +131,8 @@ class MocapBridge(Node):
         self.declare_parameter('max_step_speed', 6.0)
         self.declare_parameter('max_step_yaw_rate', 15.0)
         self.declare_parameter('recover_time', 0.3)
+        # 11-29: 나쁜 프레임 (튐·멈춤) 이 이만큼 안이면 그 프레임만 버리고 계속 믿는다 (0 = 예전처럼 바로 정지)
+        self.declare_parameter('grace_time', 0.10)
 
         # ── 필터 ──────────────────────────────────────────────────────
         self.declare_parameter('q_pos', 0.01)
@@ -194,8 +196,10 @@ class MocapBridge(Node):
             int(self.get_parameter('freeze_frames').value),
             float(self.get_parameter('max_step_speed').value),
             float(self.get_parameter('max_step_yaw_rate').value),
-            float(self.get_parameter('recover_time').value))
+            float(self.get_parameter('recover_time').value),
+            grace_time=float(self.get_parameter('grace_time').value))
         self.bad_pose = False
+        self.n_drop_said = 0
 
         self.last_stamp = None
         self.last_rx = None
@@ -246,6 +250,7 @@ class MocapBridge(Node):
         # ★ 시간은 mocap 스탬프를 쓴다 (수신 시각이 아니라).
         #   네트워크 지터가 dt 에 그대로 들어가면 속도 추정이 흔들린다.
         stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        prev_stamp = self.last_stamp
         if self.last_stamp is None:
             dt = 0.01
         else:
@@ -267,6 +272,15 @@ class MocapBridge(Node):
         q = msg.pose.orientation
         good, why = self.health.update(stamp, raw_x, raw_y, msg.pose.position.z,
                                        q.x, q.y, q.z, q.w)
+        if self.health.drop:
+            # grace 안의 나쁜 프레임 — KF 에 넣지 않고 내보내지도 않는다 (MPC 는 직전 상태로 한 주기 더)
+            self.last_stamp = prev_stamp
+            self.valid_pub.publish(Bool(data=True))
+            if self.health.n_drop - self.n_drop_said >= 1 and now - getattr(self, '_drop_log_t', -1e9) > 5.0:
+                self.get_logger().warn(f'mocap 이상 프레임 버림 (누적 {self.health.n_drop}) — 짧아서 계속 달림')
+                self._drop_log_t = now
+                self.n_drop_said = self.health.n_drop
+            return
         if why:
             self.get_logger().error(f'✗ mocap 불량 ({why}) — 컨트롤러 정지 신호 발행')
         if self.bad_pose and good:
