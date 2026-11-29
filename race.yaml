@@ -19,7 +19,7 @@ map: "track1c"        # ★ 따옴표 필수 — 1108_5 는 YAML 에서 숫자 1
 
 # 트랙 이름 (lab_map/data/tracks/<이름>/) 또는 prep csv 경로.
 #   lidar 면 그 맵에서 만든 트랙 (./drive.sh maptrack <맵>), mocap 이면 *_mocap 트랙.
-track: "o_track"
+track: "biglab"
 
 # false = bench (속도 항상 0, 조향만). true = 실제로 달린다.
 drive: true
@@ -51,7 +51,7 @@ hmpc:
   act_delay: 0.00
   delay_comp: false
   # ── 속도 ─────────────────────────────────────────────────────────
-  v_max: 3.0            # m/s. 0.7 에서 시작해 0.2 씩. 상한은 모터 (vesc.yaml speed_max, 약 4.86). MPC 가 코너에서 알아서 감속한다
+  v_max: 4.8            # m/s. 0.7 에서 시작해 0.2 씩. 상한은 모터 (vesc.yaml speed_max, 약 4.86). MPC 가 코너에서 알아서 감속한다
   friction: 0.41        # 모델 접지력 (재빌드 없음). 11-11 로비 1111_3: 0.41 이면 급커브 진입 감속이 늦어 덜 돌고 교착 19번 →
                         #   0.36 (offline: 실제 0.41 이면 9% 느림·벽 밖 0%, 실제 0.36 이면 0.41 은 벽 밖 7%). 이전 기록: 0.41 (11-08 밤).
                         #   메인 PC: 밤 레이스를 mocap 정답으로 보면 조향 포화 창 374개에서 요레이트 비(예측/실제)
