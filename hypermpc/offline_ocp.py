@@ -1150,6 +1150,8 @@ def main():
     ap.add_argument('--qp-warm-start', type=int, default=0, help='HPIPM warm start (0 끔, 1, 2)')
     ap.add_argument('--cond-n', type=int, default=0, help='부분 응축 길이 (0 = acados 기본)')
     ap.add_argument('--q-delta', type=float, default=None, help='조향 변화 비용 (기본 make_cfg 2.0)')
+    ap.add_argument('--q-n', type=float, default=None, help='기준선 횡오차 비용 (논문 0.02, 중앙선 5.0)')
+    ap.add_argument('--q-mu', type=float, default=None, help='기준선 헤딩 오차 비용 (논문 0.002, 중앙선 1.0)')
     ap.add_argument('--bounds-param', action='store_true',
                     help='n 경계를 p 에 넣은 h 제약으로 (주기당 constraints_set 생략). 기본은 상자 경계')
     ap.add_argument('--wall-heading', type=float, default=0.0, metavar='LF',
@@ -1200,6 +1202,10 @@ def main():
                    bounds_param=args.bounds_param)
     if args.q_delta is not None:
         cfg['q_delta'] = args.q_delta
+    if args.q_n is not None:
+        cfg['q_n'] = args.q_n
+    if args.q_mu is not None:
+        cfg['q_mu'] = args.q_mu
     # QP 풀이기 설정 (풀이 시간 비교, 11-10). 기본값이면 cfg 에 넣지 않는다 (예전 빌드 해시 유지)
     if args.hpipm_mode != 'BALANCE':
         cfg['hpipm_mode'] = args.hpipm_mode

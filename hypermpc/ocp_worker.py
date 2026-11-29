@@ -134,6 +134,10 @@ def main():
                       wall_heading_r=c.get('wall_heading_r', 0.25),
                       bounds_param=c.get('bounds_param', False))
     cfg['q_delta'] = float(c.get('q_delta', cfg['q_delta']))     # 조향 명령−상태 비용 (생성 코드에 들어감)
+    # 기준선 횡오차·헤딩 비용 (11-27: 연구실은 중앙선 q_n 5.0·q_mu 1.0, 논문 MPCC 는 0.02·0.002). 생성 코드에 들어감
+    cfg['q_n'] = float(c.get('q_n', cfg['q_n']))
+    cfg['q_mu'] = float(c.get('q_mu', cfg['q_mu']))
+    print(f'비용 q_n {cfg["q_n"]} q_mu {cfg["q_mu"]} q_delta {cfg["q_delta"]}', flush=True)
     if int(c.get('qp_cond_N', 0)) > 0:
         cfg['qp_cond_N'] = int(c['qp_cond_N'])      # HPIPM 부분 응축 길이 (생성 코드에 들어감)
     # ★ 마찰은 상태 x[6] 로 들어간다 (생성 코드 밖). 예전에는 노드 값을 안 받고 make_cfg 기본값으로

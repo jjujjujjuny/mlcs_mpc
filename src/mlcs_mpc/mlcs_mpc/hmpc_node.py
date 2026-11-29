@@ -190,6 +190,8 @@ class HmpcNode(Node):
         d('recover_wait', 1.0)          # s
         d('recover_tries', 3)           # 같은 자리 (s 1.0 m 안) 에서 이만큼 후진해도 막히면 고장 래치
         d('q_delta', 2.0)               # ★ 조향 명령과 조향 상태 차이 비용 (저자 2.0). 생성 코드에 들어간다
+        d('q_n', 0.02)                  # ★ 기준선 횡오차 n² (논문 MPCC 0.02 / 중앙선 5.0, 11-27 연구실 결정). 생성 코드에 들어간다
+        d('q_mu', 0.002)                # ★ 기준선 헤딩 오차 μ² (논문 0.002 / 중앙선 1.0)
         d('qp_cond_n', 0)               # ★ HPIPM 부분 응축 길이 (0 = acados 기본 N). 생성 코드에 들어간다
         # 조향 여유 (11-14 대회장): 급코너에 조향 최대 (23°) 로 들어가 덜 돌고 바깥으로 밀려 교착.
         #   steer_plan_from 스테이지부터는 조향 상한을 max × steer_plan_frac 로 — 앞으로의 계획은 여유를 남겨
@@ -336,6 +338,7 @@ class HmpcNode(Node):
                         wall_heading=float(gp('wall_heading')) if self.walls else 0.0,
                         wall_heading_r=float(gp('wall_heading_r')),
                         bounds_param=bool(gp('bounds_param')), q_delta=float(gp('q_delta')),
+                        q_n=float(gp('q_n')), q_mu=float(gp('q_mu')),
                         qp_cond_N=int(gp('qp_cond_n')),
                         track_hard=bool(gp('track_hard')), track_width=float(gp('track_width')),
                         track_slack=float(gp('track_slack')),
