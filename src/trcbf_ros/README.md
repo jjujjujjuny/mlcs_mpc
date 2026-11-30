@@ -1,0 +1,195 @@
+# trcbf_ros — TRCBF 안전 필터 실차 노드
+
+mocap pose 를 **정답으로만** 쓰고, 그것을 10 Hz 로 솎고 noise 를 넣은 측정으로 pose EKF 를 돌린다.
+EKF 의 $(\hat x, P)$ 로 장애물마다 worst case 를 TRS 로 풀어 QP 제약 한 줄을 만들고, pure pursuit 의
+$u_{\mathrm{des}}$ 를 거른다. 이론과 수식은 TRCBF 저장소의 v2 원고와 슬라이드 Part 6 (p.18–27) 이다.
+
+mlcs_mpc (`main`) 는 **한 줄도 고치지 않는다.** mocap_bridge, safety_node, 조이스틱, 조향 맵·서보 한계
+(`config/hmpc.yaml`), 웨이포인트는 그쪽 것을 쓴다.
+
+**`/mpc/state` 기준점**: 11-26 부터 mocap_bridge 는 앞축 중심의 pose 를 보낸다 (`mocap.yaml` 의
+`ref_point: front` — Motive 피벗과 `offset_x/y` 를 앞축 중심에 맞춘 약속이다. `ref_point` 값 자체는
+bridge 에서 옆 속도에만 쓰인다). launch 가 그 값을 노드의 `state_ref` 로 넘기고 (race.sh 가 hmpc 에 하는
+것과 같다), 노드는 받자마자 뒤축으로 바꾼다 — 뒤축 = 앞축 − wheelbase·(cos ψ, sin ψ), 옆 속도
+−wheelbase·r. 자전거 모델과 control point ($d$ = 뒤축에서 앞으로 0.2 m = 앞축에서 뒤로 0.13 m) 는
+예전 그대로 뒤축 기준이다. 잘못 읽으면 장애물 거리가 0.33 m 틀리므로 launch 가 막는다:
+- `mocap:=true` (기본) 에서 `state_ref:=` 가 `mocap.yaml` 과 다르면 띄우지 않는다.
+- `mocap:=false` (/mpc/state 를 다른 곳에서 낸다) 면 `state_ref:=front|rear` 가 필수다.
+- 기준점이 앞축인데 `mocap.yaml` 과 `trcbf.yaml` 의 `wheelbase` 가 다르면 띄우지 않는다.
+- launch 없이 노드만 띄우면 `state_ref` 가 비어 정지 상태로 기다린다.
+
+mlcs_mpc `track_viz` 의 차체 상자는 `/mpc/state` 를 뒤축으로 그려서, 앞축 기준인 지금 RViz 에서 0.33 m
+앞에 보인다 (표시만의 문제, 주행과 무관). launch 는 drive.sh 처럼 `wheel_odom` 도 띄운다 (이미 떠 있으면
+건너뜀) — `mocap.yaml` 의 `vel_source: sensor` 가 자이로 r 을 거기서 받는다.
+
+## 파일
+
+| 파일 | 내용 |
+|---|---|
+| `trcbf_ros/trcbf_node.py` | ROS 노드. 정지 조건·run 관리·로그·RViz 마커. 계산은 아래 core 를 부른다 |
+| `trcbf_ros/core/controller.py` | 한 주기: EKF 예측 → 측정·갱신 → margin → pure pursuit → 필터 → 조향각. `Config` 가 모든 파라미터 |
+| `trcbf_ros/core/model.py` | control point 운동학 $g$, $D_i$, $\dot P$ |
+| `trcbf_ros/core/ekf.py` | 측정 생성 (seed 고정 noise, iso/aniso) 과 continuous–discrete EKF |
+| `trcbf_ros/core/margin.py` | $\eta_\gamma=\chi^2_{3,\gamma}$, Corollary 2 의 $c(t)$ (scipy 없이) |
+| `trcbf_ros/core/filter.py` | none / nominal / trcbf / ball (TRCBF-ball) 의 장애물 row, 입력 집합 (전진·후진 cone), steering cost weight 를 넣은 QP |
+| `trcbf_ros/core/mrcbf.py` | MR-CBF baseline (장애물마다 second-order cone, cvxpy + Clarabel) |
+| `trcbf_ros/core/qp.py` | 2변수 QP 를 정확히 (볼록 다각형 위 사영, 반복 없음) |
+| `trcbf_ros/core/pursuit.py` | pure pursuit |
+| `trcbf_ros/core/frenet.py` | 경로의 Frenet 좌표 $(s, d)$ ↔ $(x, y)$. 장애물 위치를 경로 기준으로 정한다 |
+| `trcbf_ros/core/trs.py` | **TRCBF 저장소 `src/trcbf/trs.py` 복사본.** 여기서 고치지 말 것 |
+| `trcbf_ros/core/sim.py` | ROS 없는 폐루프 시뮬 (yaml 설정 그대로, 모든 method, 구동기 지연 선택) |
+| `config/trcbf.yaml` | 설정 (실차 값) |
+| `launch/trcbf.launch.py` | mocap_bridge + trcbf_node + 조이스틱 (+ safety_node, track_viz, rviz 선택) |
+| `test/test_core.py`, `test/test_node_fake.py` | ROS 없이 도는 시험 |
+
+## 실차에서
+
+```bash
+# 처음 한 번: ~/mlcs_mpc 를 이 패키지가 있는 커밋으로 받은 뒤, 젯슨 워크스페이스에 링크하고 빌드
+# (mlcs_mpc 와 같은 방식)
+ln -sfn ~/mlcs_mpc/src/trcbf_ros ~/f1tenth_ws/src/trcbf_ros
+cd ~/f1tenth_ws && colcon build --symlink-install --packages-select trcbf_ros && source install/setup.bash
+
+# ① mocap  ② VESC 브링업 — mlcs_mpc README 의 실차 순서 그대로 (각각 다른 터미널)
+ros2 launch natnet_ros2 natnet_ros2.launch.py server_address:=<MotivePC> client_address:=<젯슨>
+ros2 launch f1tenth_stack bringup_launch.py
+
+# ③ 거치대 위에서 조향만 (속도 0). 조이스틱도 같이 뜬다 (joystick:=false 로 끔)
+ros2 launch trcbf_ros trcbf.launch.py bench:=true
+./drive.sh go            # /mpc/enabled=true. 조이스틱이 수동 모드면 LB 로 자율 전환
+
+# ④ 주행 (run 마다 로그 하나, noise seed = seed + run 번호)
+ros2 launch trcbf_ros trcbf.launch.py method:=trcbf noise:=aniso seed:=0 max_time:=60 tag:=S2
+
+# 비교 방법: method:=ball (TRCBF-ball), method:=mrcbf (MR-CBF, 아래 cvxpy 설치 필요)
+ros2 launch trcbf_ros trcbf.launch.py method:=ball tag:=S2
+
+# 장애물을 경로 쪽으로 당긴 시나리오: 모든 장애물의 횡방향 거리 |d| [m] (좌우와 s 는 그대로)
+#   0.5 = 기본 (경로가 장애물 원 밖 3 cm), 0.3 = 경로가 원 안으로 0.17 m, 0 = 경로 위
+ros2 launch trcbf_ros trcbf.launch.py obs_lateral:=0.3 tag:=L030
+```
+
+**MR-CBF 를 쓸 때만** 젯슨에 cvxpy 와 Clarabel 을 설치한다. 젯슨의 numpy 는 1.26.x 로 묶여 있으므로
+(2.x 면 cv2·colcon 이 깨진다) 같이 고정한다:
+
+```bash
+python3 -m pip install --user cvxpy clarabel "numpy<2"
+```
+
+다른 method 는 설치 없이 돈다. MR-CBF 한 주기 풀이는 맥 (M4) 에서 p95 약 1 ms 였다. 젯슨에서는
+로그의 `solve_ms` 로 확인할 것 (50 Hz 주기는 20 ms).
+
+## 설정 (`config/trcbf.yaml`)
+
+실행할 때 `이름:=값` 으로 덮어쓸 수 있는 것: `method`, `w_omega`, `reverse`, `gamma`, `v_ref`,
+`k_alpha`, `noise`, `seed`, `obs_lateral`, `max_time`, `tag`, `state_ref` (비우면 `mocap.yaml` 의
+`ref_point`). 나머지는 yaml 을 고친다.
+
+| 키 | 값 | 뜻 |
+|---|---|---|
+| `method` | `trcbf` | none / nominal / trcbf / ball (TRCBF-ball) / mrcbf (MR-CBF) |
+| `w_omega` | 0.1 | steering cost weight. QP 비용 $(v-v_d)^2 + w_\omega(\omega-\omega_d)^2$. 1 이면 장애물 앞에서 피하지 않고 서기만 한다 |
+| `reverse` | true | 후진 허용. 전진 cone 과 후진 cone 에서 각각 풀고 비용이 작은 쪽을 쓴다. 길이 막힌 장면에 필요했다 |
+| `v_rev_max` | 0.5 | 후진 속도 상한 [m/s]. 실제 상한은 min(`v_rev_max`, `v_ref`) |
+| `gamma` | 0.99 | confidence level, $\eta_\gamma=\chi^2_{3,\gamma}$ = 11.34 (0.95 면 7.81) |
+| `v_ref` | 0.5 | pure pursuit 속도 [m/s]. 구동기 지연 (바퀴 0.4 s) 때문에 낮게 시작 |
+
+`w_omega`, `reverse`, `gamma`, `v_ref` 값은 TRCBF 저장소의 시뮬 (직선 경로 sweep, 2026-11-26~27) 에서
+정했다. 코드의 `Config` 기본값은 예전 동작 (weight 1, 전진만, γ 0.95, 1 m/s) 그대로다 — 시뮬 스크립트가
+그 기본값에 기대기 때문이다. 실차와 `core/sim.py` 는 yaml 값을 쓴다.
+
+**후진**: `/drive` 에 음수 속도가 나간다 (연구실 조이스틱의 RB+RT 후진과 같은 경로). 처음에는 거치대
+(`bench:=true`) 에서 조향만 보고, 바닥에서는 저속·킬스위치를 손에 들고 확인할 것.
+
+장애물은 웨이포인트 경로의 Frenet 좌표로 정한다 (`obs_s` = 첫 웨이포인트부터 경로를 따라간 거리,
+`obs_d` = 횡방향 거리, + 가 진행 방향 왼쪽). 기본값은 예전 mocap 좌표 `obs_x/obs_y` 와 1 mm 안으로 같다.
+실제 위치는 run 마다 `.json` 의 `obstacles_xy_rho` 에 남는다. 장애물이 가상이라 시나리오를 바꿀 때는
+파라미터만 바꾸고, 바닥 표시를 쓴다면 그 좌표로 옮긴다.
+
+**출발**: `/mpc/enabled=true` 이고 정지 조건이 하나도 없을 때, 새 출발 요청이 run 을 시작한다 —
+`/mpc/enabled` false→true (`./drive.sh go`), 조이스틱 LB (수동→자율), `/mpc/go` (조이스틱 B).
+정지 조건이 걸려 있는 동안 들어온 요청은 버린다. 한 run 이 끝나면 (mocap 끊김, 수동 전환,
+`max_time`, QP infeasible 연속 등) 혼자 다시 출발하지 않는다.
+
+**정지**: `./drive.sh halt` (enabled=false, /drive 0) 또는 조이스틱 START → 그다음 launch 터미널
+Ctrl+C (0.3 s 동안 speed=0 을 보내고 내린다). 하드웨어 킬스위치는 항상 손에.
+★ `./drive.sh stop` 은 이 노드를 죽이지 않는다 (mlcs_mpc 노드만 찾는다). 남은 노드는 `/drive` 에
+다른 발행자가 있으면 출발하지 않지만, 실험이 끝나면 Ctrl+C 로 내릴 것. `safety_node` (`safety:=true`)
+는 다른 발행자로 치지 않는다 — 경계를 넘으면 `/mpc/enabled=false` 로 이 노드를 세운다.
+
+**고장 래치**: 타이머 안에서 예외가 나면 speed=0 을 계속 보내며 멈춰 있다.
+`/mpc/enabled` false→true 로만 풀린다.
+
+## 로그
+
+`~/mlcs_data/trcbf/<시각>_<method>[_ct]_<noise>_s<seed>[_<tag>].csv` (`_ct` = margin 켬) 와 같은
+이름의 `.json` (설정 전체, `state_ref`, git commit, 끝날 때 종료 사유·주기 수·infeasible 수). 주요 열:
+
+| 열 | 뜻 |
+|---|---|
+| `t`, `stamp` | run 시작 기준 시간, 절대 시각 (rosbag 과 맞출 때) |
+| `gt_x, gt_y, gt_th` | 정답 control point pose (mocap, 수신 지연만큼 외삽) |
+| `meas, y_*` | 이번 주기에 측정했나, 측정값 (없으면 nan) |
+| `xh_*, P_*` | EKF 추정과 공분산 |
+| `nees, in_set` | $e^\top P^{-1}e$, $e\in\mathcal E_\gamma$ 여부 (평균이 coverage) |
+| `c, c_dot` | margin |
+| `delta_des, ud_*, u_*` | pure pursuit 조향각, 조향 한계 안으로 자른 $u_{\mathrm{des}}$, 걸러진 입력 |
+| `delta, steer_cmd, speed_cmd` | 실제 조향각, 서보 명령, 속도 명령 |
+| `feasible, n_active, solve_ms` | QP (MR-CBF 는 SOCP) |
+| `cone` | 고른 입력 cone: 1 전진, −1 후진, 0 infeasible |
+| `h{j}` | 장애물 j 의 실제 barrier (정답 기준, 음수면 충돌) |
+| `B{j}` | robust 값 $B(\hat x, P)$ — 모든 method 에서 같은 정의 |
+| `Bc{j}` | filter 가 지킨 값: trcbf 는 $B(\hat x, cP)$, nominal 은 $h(\hat x)$, none 은 nan |
+| `lam{j}, case{j}` | TRS multiplier, case (0 interior, 1 regular, 2 hard) |
+
+## 실차 전에 (맥/PC, ROS 불필요)
+
+```bash
+python3 src/trcbf_ros/test/test_core.py         # 수식·QP·EKF·측정 주기·설정 키·폐루프 smoke
+python3 src/trcbf_ros/test/test_node_fake.py    # 노드의 정지/재출발/래치/로그 흐름 (가짜 rclpy)
+cd src/trcbf_ros && python3 -m trcbf_ros.core.sim --path ../mlcs_mpc/waypoints/1108_5_track_mocap.csv [--lag] [--noise aniso]
+```
+
+`core/sim.py` 는 `config/trcbf.yaml` 을 읽어 none / nominal / trcbf / ball / mrcbf 를 모두 돌린다
+(mrcbf 는 cvxpy 가 있을 때만).
+
+## 알려진 문제
+
+**구동기 지연** (2026-11-30, 직선 경로, 길이 막힌 장면, 0.5 m/s, 후진 켬, γ 0.99, w_omega 0.1, 장면마다
+20 run): 지연이 없으면 TRCBF unsafe 0~1. 바퀴 지연 0.4 s 를 넣으면 unsafe 12~16 — 필터가 세우라고 해도
+차가 약 $v\tau$ (≈ 20 cm) 더 굴러간다. 조향 지연 0.13 s 만 넣으면 안전하지만 통과가 1~10 으로 준다.
+지연 처리를 정하기 전까지는 **경로를 막지 않는 장면** (기본 배치, `obs_lateral` 0.5) 으로 시작할 것.
+이 숫자와 `core/sim.py` 의 지연 값 (바퀴 0.4 s, 조향 0.13 s) 은 11-24 스냅샷 기준이다. 11-30 VESC 설정
+(speed PID 상향) 뒤 땅 위 바퀴 τ 는 0.15 s 다 (mlcs_mpc `race.yaml`). 아직 반영하지 않았다.
+
+**infeasible 로 오래 멈춤** (2026-11-30 시뮬, yaml 설정, 기본 배치, 6 run × 25 s): 6 run 중 5 run (지연
+켜면 6 run) 에서 infeasible 이 25 주기 이상 이어진다. 노드는 이때 run 을 끝낸다 (`max_infeasible_ticks`).
+예전 설정도 4 run 이었다. 멈춰 있는 동안 $\dot P=Q$ 가 $B$ 를 깎고, infeasible 주기에는 조향을
+그대로 두므로 조향 변화율 창이 움직이지 않는다. 미해결.
+
+**전진·후진 전환이 잦다** (같은 시뮬, 3 run × 25 s): 속도 부호가 기본 배치에서 24~124 번, 장애물이
+경로 위 (`obs_lateral` 0) 면 최대 약 180 번 바뀐다. 시뮬 연구의 알고리즘과 같은 동작이다. 실차에서는
+`cone` 열로 확인하고, 거치대에서 먼저 볼 것.
+
+**예전 설정의 결과** (2026-11-24 시뮬, weight 1·전진만·γ 0.95·1 m/s, 기본 장애물 배치, 10 run × 25 s):
+
+| 설정 | none | nominal | trcbf c=1 | trcbf c(t) |
+|---|---|---|---|---|
+| iso, 지연 없음: unsafe run / coverage | 9 / 0.94 | 9 / 0.95 | 1 / 0.97 | 0 / 0.99 |
+| iso, 지연 0.4 / 0.13 s | 9 / 0.90 | 9 / 0.88 | 5 / 0.75 | 2 / 0.88 |
+| infeasible 주기 (지연 없음, 12500 중) | 0 | 1572 | 5845 | 10852 |
+
+- **TRCBF 는 안전하지만 자주 멈춘다.** 장애물이 진행 방향 앞에 있으면 조향은 $B$ 에 $d$ 배로만
+  들어가서 filter 는 사실상 감속만 쓴다. 정지 상태에서도 $\dot P=Q$ 가 $B$ 를 깎아서 QP 가
+  infeasible 해진다. `v_min: 0`, `k_alpha: 10` 은 이것을 줄이려는 값이다 (`k_alpha: 1` 이나
+  `v_min: 0.2` 면 거의 항상 infeasible).
+- **margin $c(t)$ 를 켜면 대부분 멈춰 있다.** 측정 사이 0.1 s 에 $c$ 가 1→4 로 오르면서 $B$ 가
+  $\dot c\,\partial B/\partial c$ 만큼 깎인다. 그래서 기본값은 `margin: false`. $\kappa_k$ 를 실제
+  값으로 쓰면 (시뮬의 $P$ 로 약 0.3) $c_{\max}$ 가 4 에서 약 2.4 로 줄어든다.
+- $\varepsilon=0.05$ 는 update 마다의 값이다. 30 s 주행 (300 update) 에서 Corollary 2 의
+  $1-\sum_k\varepsilon_k$ 는 의미가 없다.
+- 구동기 지연 (바퀴 0.4 s, 조향 0.13 s) 을 넣으면 coverage 가 0.95 아래로 떨어진다. infeasible 로
+  멈출 때 EKF 는 u=0 을 믿지만 차는 관성으로 더 간다. `q_pos`, `q_theta` 는 주행 로그의 NEES 로 맞출 것.
+- 이론의 보장은 각 시각의 $\mathbb P(x(t)\in\mathcal C)\ge\gamma$ 이다. 경계에 붙어 달리는 동안
+  한 번도 위반하지 않을 확률이 아니므로, "unsafe run 비율" 은 0 이 아니어도 된다.
+- ROS 위에서 실제로 띄운 적은 아직 없다 (가짜 rclpy 시험만). 첫 실행은 `bench:=true` 로.

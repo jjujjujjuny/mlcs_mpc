@@ -1,0 +1,308 @@
+"""One control step without ROS: measurement -> EKF -> pure pursuit -> safety filter (slides p.24).
+
+The ROS node (trcbf_node.py) and the kinematic simulator (sim.py) call the same TrcbfController,
+so what is tested offline is what runs on the car. Per tick at time t:
+
+    1. EKF prediction over [t_prev, t] with the input applied at t_prev (zero-order hold)
+    2. every N = control_rate / meas_rate ticks: y_k from the mocap pose (+ seeded noise), EKF
+       update. Counting ticks (not wall time) keeps the period fixed under timer jitter.
+    3. margin (c, c_dot) at phase k/N of the measurement period (trcbf with margin only), so that
+       c reaches c_max exactly at the next update (Corollary 2)
+    4. u_des = pure pursuit at xhat, its steering saturated to this tick's steering window
+       (speed kept), so that the QP changes u only because of the obstacle rows
+    5. u = safety filter (one row per obstacle + input set)
+    6. (v, omega) -> actual steering delta = atan(omega L / v), also for v < 0 (reverse cone);
+       infeasible -> stop (v = 0)
+    7. log row: ground truth, measurement, xhat, P, c, u_des, u, B_j, true h_j, NEES
+
+Units: actual steering angles [rad]. The node maps delta to the servo command with the mlcs_mpc
+steering map. The steering window of a tick is the servo command limit and rate limit around the
+last command, converted to actual angles with the same map.
+"""
+
+import math
+from dataclasses import dataclass, field, fields, replace
+
+import numpy as np
+
+from trcbf_ros.core.ekf import MeasurementSource, PoseEKF
+from trcbf_ros.core.filter import METHODS, Obstacle, SafetyFilter
+from trcbf_ros.core.frenet import ClosedPath
+from trcbf_ros.core.margin import UpdateMargin
+from trcbf_ros.core.model import N_STATE, omega_to_steer, rear_to_point, steer_to_omega, wrap
+from trcbf_ros.core.pursuit import PurePursuit
+
+# Below this speed [m/s] the steering angle atan(omega L / v) is not recomputed.
+V_STEER_MIN = 1e-3
+
+
+@dataclass
+class Config:
+    """All parameters of the control step. The node declares one ROS parameter per field.
+
+    The defaults reproduce the behaviour before 2026-11-30 (weight 1, forward only, gamma 0.95,
+    v_ref 1 m/s) because the simulation scripts of the TRCBF repository rely on them; the car runs
+    the values of config/trcbf.yaml (load_config).
+    """
+
+    # timing [Hz]
+    control_rate: float = 50.0
+    meas_rate: float = 10.0
+    # vehicle [m]
+    wheelbase: float = 0.33
+    d: float = 0.2                     # control point ahead of the rear axle
+    r_car: float = 0.35                # radius of the disc around the control point covering the car
+    # steering (servo command units; mapped to actual angles with the steering map)
+    max_steer: float = 0.40
+    max_steer_rate: float = 3.2        # [1/s]
+    steer_rate_in_qp: bool = True      # rate limit as QP rows (else no rate limit)
+    steer_map_cmd: list = field(default_factory=lambda: [0.0, 0.2, 0.3, 0.4])
+    steer_map_act: list = field(default_factory=lambda: [0.0, 0.2021, 0.2972, 0.3776])
+    # input set [m/s]
+    v_min: float = 0.0                 # 0 lets the filter stop the car (QP otherwise infeasible near obstacles)
+    v_max: float = 1.5
+    reverse: bool = False              # also solve on the reverse cone -v_rev <= v <= 0 (filter.py)
+    v_rev_max: float = 0.5             # reverse speed limit; the filter uses v_rev = min(v_rev_max, v_ref)
+    # virtual obstacles in Frenet coordinates of the waypoint path [m] (core/frenet.py): s = arc
+    # length from the first waypoint, d = lateral offset, + to the left of the driving direction.
+    # Defaults: beside 1108_5_track_mocap.csv at 30/58/85 % of the lap, the path passing 3 cm
+    # outside the inflated disc r_j + r_car (|d| = 0.5). obs_lateral >= 0 sets every |d| to that
+    # value and keeps each obstacle's side (scenario knob: 0 = on the path ... 0.5 = beside it).
+    obs_s: list = field(default_factory=lambda: [2.823, 5.550, 8.078])
+    obs_d: list = field(default_factory=lambda: [0.5, -0.5, 0.5])
+    obs_r: list = field(default_factory=lambda: [0.12, 0.12, 0.12])
+    obs_lateral: float = -1.0
+    # filter
+    method: str = 'trcbf'              # none | nominal | trcbf | ball | mrcbf (mrcbf needs cvxpy)
+    w_omega: float = 1.0               # steering cost weight: (v - v_des)^2 + w_omega (omega - omega_des)^2
+    margin: bool = False               # trcbf: margin c(t) of Corollary 2 (False: c = 1); see README
+    gamma: float = 0.95
+    epsilon: float = 0.05
+    kappa: float = 1.0                 # bound on kappa_k (Remark 2)
+    k_alpha: float = 10.0              # alpha(B) = k_alpha B [1/s]
+    # measurements (degraded mocap) and EKF
+    noise: str = 'iso'                 # iso | aniso
+    sigma_p: float = 0.05              # [m]
+    sigma_theta: float = 0.0524        # [rad] (3 deg)
+    sigma_par: float = 0.15            # aniso, along the body x axis [m]
+    sigma_perp: float = 0.03           # aniso, across [m]
+    seed: int = 0                      # trial k uses seed + k
+    q_pos: float = 0.002               # EKF process noise intensity [m^2/s]
+    q_theta: float = 0.005             # [rad^2/s]
+    # nominal controller
+    waypoint_file: str = ''
+    lookahead: float = 0.6             # [m]
+    v_ref: float = 1.0                 # [m/s]
+
+    def validate(self):
+        """Raise ValueError on settings that would otherwise fail later (e.g. at run start)."""
+        if self.method not in METHODS:
+            raise ValueError(f'method must be one of {METHODS}, got {self.method!r}')
+        if self.noise not in ('iso', 'aniso'):
+            raise ValueError(f"noise must be 'iso' or 'aniso', got {self.noise!r}")
+        if not 0.0 <= self.v_min < self.v_max:
+            raise ValueError(f'need 0 <= v_min < v_max, got {self.v_min}, {self.v_max}')
+        if not 0.0 < self.gamma < 1.0:
+            raise ValueError(f'gamma must be in (0, 1), got {self.gamma}')
+        if not (math.isfinite(self.v_ref) and self.v_ref >= 0.0):
+            raise ValueError(f'v_ref must be >= 0, got {self.v_ref}')
+        if not (math.isfinite(self.w_omega) and self.w_omega > 0.0):
+            raise ValueError(f'w_omega must be > 0, got {self.w_omega}')
+        if not (math.isfinite(self.v_rev_max) and self.v_rev_max >= 0.0):
+            raise ValueError(f'v_rev_max must be >= 0, got {self.v_rev_max}')
+        self.ticks_per_meas()
+        self.obstacle_sd()
+
+    def v_rev(self):
+        """Reverse speed limit of the filter [m/s] (0 without reverse)."""
+        return min(float(self.v_rev_max), float(self.v_ref)) if self.reverse else 0.0
+
+    def obstacle_sd(self):
+        """[(s, d, r)] of the obstacles, with obs_lateral applied."""
+        if not (len(self.obs_s) == len(self.obs_d) == len(self.obs_r)):
+            raise ValueError('obs_s, obs_d, obs_r must have the same length')
+        lat = float(self.obs_lateral)
+        if not math.isfinite(lat):
+            raise ValueError(f'obs_lateral must be finite, got {lat}')
+        ds = [math.copysign(lat, d) for d in self.obs_d] if lat >= 0.0 else self.obs_d
+        return [(float(s), float(d), float(r))
+                for s, d, r in zip(self.obs_s, ds, self.obs_r, strict=True)]
+
+    def obstacles(self, path_xy):
+        """Obstacles in the mocap frame (centre on the path frame, radius r + r_car)."""
+        path = ClosedPath(path_xy)
+        return [Obstacle(*map(float, path.to_xy(s, d)), r + self.r_car)
+                for s, d, r in self.obstacle_sd()]
+
+    def cmd_to_act(self, cmd):
+        """Servo command -> actual steering (steering map, symmetric)."""
+        return math.copysign(float(np.interp(abs(cmd), self.steer_map_cmd, self.steer_map_act)), cmd)
+
+    def act_to_cmd(self, act):
+        """Actual steering -> servo command (inverse map; mlcs_mpc steer_to_command)."""
+        return math.copysign(float(np.interp(abs(act), self.steer_map_act, self.steer_map_cmd)), act)
+
+    def delta_max(self):
+        """Actual steering at the servo limit."""
+        return self.cmd_to_act(self.max_steer)
+
+    def steer_window(self, delta_prev):
+        """Actual-angle interval reachable this tick: servo limit and servo rate limit around the
+        command of delta_prev, mapped exactly through the steering map."""
+        if not self.steer_rate_in_qp:
+            return -self.delta_max(), self.delta_max()
+        cmd = self.act_to_cmd(delta_prev)
+        step = self.max_steer_rate / self.control_rate
+        lo = max(-self.max_steer, cmd - step)
+        hi = min(self.max_steer, cmd + step)
+        return self.cmd_to_act(lo), self.cmd_to_act(hi)
+
+    def ticks_per_meas(self):
+        n = self.control_rate / self.meas_rate
+        if abs(n - round(n)) > 1e-6 or round(n) < 1:
+            raise ValueError(f'control_rate / meas_rate must be an integer, got {n}')
+        return int(round(n))
+
+
+@dataclass
+class Step:
+    speed: float           # wheel speed command [m/s]
+    delta: float           # actual steering angle [rad]
+    feasible: bool
+    row: dict              # log row
+    infos: list            # per-obstacle ObstacleInfo (for markers)
+
+
+class TrcbfController:
+
+    def __init__(self, cfg, path_xy):
+        cfg.validate()
+        self.cfg = cfg
+        self.obstacles = cfg.obstacles(path_xy)
+        self.delta_max = cfg.delta_max()
+        self.n_meas_ticks = cfg.ticks_per_meas()
+        self.period = self.n_meas_ticks / cfg.control_rate
+        use_margin = cfg.margin and cfg.method == 'trcbf'
+        self.margin = UpdateMargin(N_STATE, N_STATE, cfg.gamma, cfg.epsilon, cfg.kappa,
+                                   self.period, enabled=use_margin)
+        self.eta = self.margin.eta
+        self.Q = np.diag([cfg.q_pos, cfg.q_pos, cfg.q_theta])
+        self.filter = SafetyFilter(self.obstacles, cfg.method, cfg.d, cfg.wheelbase,
+                                   cfg.k_alpha, self.eta, cfg.v_min, cfg.v_max, self.delta_max,
+                                   w_omega=cfg.w_omega, reverse=cfg.reverse, v_rev=cfg.v_rev())
+        self.pursuit = PurePursuit(path_xy, cfg.wheelbase, cfg.d, cfg.lookahead, cfg.v_ref,
+                                   self.delta_max)
+        self.ekf = PoseEKF(cfg.d, self.Q)
+        self.meas = None
+
+    @property
+    def xhat(self):
+        return self.ekf.xhat
+
+    @property
+    def P(self):
+        return self.ekf.P
+
+    def reset(self, t, gt_rear, trial):
+        """Start a run: one measurement initializes the EKF (xhat = y_0, P = R)."""
+        cfg = self.cfg
+        self.trial = int(trial)
+        self.meas = MeasurementSource(cfg.seed + self.trial, cfg.noise, cfg.sigma_p,
+                                      cfg.sigma_theta, cfg.sigma_par, cfg.sigma_perp)
+        y = self.meas.sample(rear_to_point(*gt_rear, cfg.d))
+        self.ekf.reset(y, self.meas.cov(y[2]))
+        self.t0 = self.t_prev = float(t)
+        self.k_since = 0              # ticks since the last measurement (reset counts as one)
+        self.u_prev = np.zeros(2)
+        self.delta_prev = 0.0
+        self.n_meas = 1
+
+    def step(self, t, gt_rear, bench=False):
+        """One control step at time t with the ground-truth rear-axle pose (x, y, yaw).
+
+        bench=True (car on the stand): the speed output is 0 and the observer is told u = 0, while
+        the steering still follows the filter so that the servo can be checked.
+        """
+        cfg = self.cfg
+        t = float(t)
+        self.ekf.predict(self.u_prev, t - self.t_prev)
+        self.t_prev = t
+        x_true = rear_to_point(*gt_rear, cfg.d)
+
+        y = np.full(3, math.nan)
+        self.k_since += 1
+        measured = self.k_since >= self.n_meas_ticks
+        if measured:
+            y = self.meas.sample(x_true)
+            self.ekf.update(y, self.meas.cov(self.ekf.xhat[2]))
+            self.k_since = 0
+            self.n_meas += 1
+
+        c, c_dot = self.margin(self.k_since / cfg.control_rate)
+        xhat, P = self.ekf.xhat.copy(), self.ekf.P.copy()
+        u_nom, _, _ = self.pursuit.command(xhat)
+        lo, hi = cfg.steer_window(self.delta_prev)
+        delta_des = omega_to_steer(u_nom[0], u_nom[1], cfg.wheelbase)
+        v_des = min(max(float(u_nom[0]), cfg.v_min), cfg.v_max)
+        u_des = np.array([v_des, steer_to_omega(v_des, min(max(delta_des, lo), hi), cfg.wheelbase)])
+        res = self.filter.solve(u_des, xhat, P, c, c_dot, self.Q, lo, hi)
+        if self.filter.method == 'trcbf' and c == 1.0:
+            B_P = [i.B for i in res.obstacles]
+        else:
+            B_P = self.filter.robust_values(xhat, P)
+
+        if not res.feasible:
+            speed, delta, u_applied = 0.0, self.delta_prev, np.zeros(2)
+        else:
+            speed = float(res.u[0])
+            # at v = 0 the steering angle is free (omega = 0): keep the last one
+            delta = (omega_to_steer(speed, float(res.u[1]), cfg.wheelbase)
+                     if abs(speed) > V_STEER_MIN else self.delta_prev)
+            u_applied = res.u.copy()
+        if bench:
+            speed, u_applied = 0.0, np.zeros(2)
+        self.u_prev = u_applied
+        self.delta_prev = delta
+
+        err = x_true - xhat
+        err[2] = wrap(err[2])
+        nees = float(err @ np.linalg.solve(P, err))
+        row = {
+            't': t - self.t0, 'trial': self.trial, 'seed': cfg.seed + self.trial,
+            'gt_x': x_true[0], 'gt_y': x_true[1], 'gt_th': x_true[2],
+            'meas': int(measured), 'y_x': y[0], 'y_y': y[1], 'y_th': y[2],
+            'xh_x': xhat[0], 'xh_y': xhat[1], 'xh_th': xhat[2],
+            'P_xx': P[0, 0], 'P_xy': P[0, 1], 'P_xt': P[0, 2],
+            'P_yy': P[1, 1], 'P_yt': P[1, 2], 'P_tt': P[2, 2],
+            'nees': nees, 'in_set': int(nees <= self.eta),
+            'c': c, 'c_dot': c_dot,
+            'delta_des': delta_des,
+            'ud_v': u_des[0], 'ud_w': u_des[1], 'u_v': u_applied[0], 'u_w': u_applied[1],
+            'delta': delta, 'feasible': int(res.feasible), 'cone': res.cone, 'bench': int(bench),
+            'n_active': res.n_active, 'solve_ms': 1e3 * res.solve_time,
+        }
+        for j, (ob, info) in enumerate(zip(self.obstacles, res.obstacles, strict=True)):
+            dp = x_true[:2] - (ob.cx, ob.cy)
+            row[f'h{j}'] = float(dp @ dp - ob.rho ** 2)       # true barrier (ground truth)
+            row[f'B{j}'] = B_P[j]                             # robust value on (xhat, P), every method
+            row[f'Bc{j}'] = info.B                            # value the filter enforced (see filter.py)
+            row[f'lam{j}'] = info.lam
+            row[f'case{j}'] = info.case
+        return Step(speed=speed, delta=delta, feasible=res.feasible, row=row,
+                    infos=res.obstacles)
+
+
+def load_config(path, **override):
+    """Config from a ROS parameter yaml (config/trcbf.yaml, '/**: ros__parameters:'), then override.
+
+    Keys that are not Config fields (node parameters) are ignored; fields missing from the file keep
+    their defaults (the steering map and servo limits come from mlcs_mpc hmpc.yaml in the launch).
+    Needs PyYAML (present wherever ROS 2 is).
+    """
+    import yaml
+    with open(path) as f:
+        params = yaml.safe_load(f)['/**']['ros__parameters']
+    names = {f.name for f in fields(Config)}
+    vals = {k: v for k, v in params.items() if k in names}
+    vals.update(override)
+    return replace(Config(), **vals)

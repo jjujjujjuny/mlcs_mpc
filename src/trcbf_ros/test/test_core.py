@@ -1,0 +1,523 @@
+#!/usr/bin/env python3
+"""test_core.py — trcbf_ros/core 시험 (ROS 불필요, numpy 만).
+
+  python3 src/trcbf_ros/test/test_core.py            # 전부
+  python3 src/trcbf_ros/test/test_core.py row qp     # 이름에 'row' 나 'qp' 가 든 시험만
+
+mlcs_mpc 의 시험처럼 독립 스크립트다 (pytest 도 그대로 모은다).
+"""
+import math
+import os
+import re
+import sys
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PKG = os.path.dirname(HERE)
+sys.path.insert(0, PKG)
+
+from trcbf_ros.core import qp  # noqa: E402
+from trcbf_ros.core.controller import Config, load_config  # noqa: E402
+from trcbf_ros.core.ekf import MeasurementSource, PoseEKF, meas_cov  # noqa: E402
+from trcbf_ros.core.filter import CONE_FORWARD, CONE_REVERSE, H_OBS, Obstacle, SafetyFilter  # noqa: E402
+from trcbf_ros.core.margin import UpdateMargin, chi2_cdf, chi2_ppf  # noqa: E402
+from trcbf_ros.core.model import omega_to_steer, p_dot, rear_to_point, state_to_rear, x_dot  # noqa: E402
+from trcbf_ros.core.pursuit import PurePursuit, load_path  # noqa: E402
+from trcbf_ros.core.trs import kkt_residuals, trs_solve  # noqa: E402
+
+TRACK = os.path.join(PKG, '..', 'mlcs_mpc', 'waypoints', '1108_5_track_mocap.csv')
+YAML = os.path.join(PKG, 'config', 'trcbf.yaml')
+ETA3 = chi2_ppf(3, 0.95)
+
+
+def rand_spd(rng, scale=0.05, floor=(4e-4, 4e-4, 1e-3)):
+    A = rng.normal(size=(3, 3)) * scale
+    return A @ A.T + np.diag(floor)
+
+
+def robust_value(x, P, ob, eta=ETA3):
+    dp = x[:2] - (ob.cx, ob.cy)
+    q = np.array([2 * dp[0], 2 * dp[1], 0.0])
+    return float(dp @ dp - ob.rho ** 2 + trs_solve(H_OBS, q, P, eta).value)
+
+
+# ── 신뢰수준과 margin ────────────────────────────────────────────────
+def test_chi2_quantiles():
+    # scipy.stats.chi2.ppf 값
+    for k, p, ref in [(1, 0.95, 3.841458820694124), (2, 0.95, 5.991464547107979),
+                      (3, 0.95, 7.814727903251178), (3, 0.99, 11.344866730144373)]:
+        assert abs(chi2_ppf(k, p) - ref) < 1e-9, (k, p)
+        assert abs(chi2_cdf(k, ref) - p) < 1e-12
+
+
+def test_margin_sawtooth():
+    m = UpdateMargin(3, 3, 0.95, 0.05, 1.0, 0.1)
+    assert abs(m.c_max - 4.0) < 1e-12          # kappa = 1, m = n: sqrt(eta') = 2 sqrt(eta)
+    assert m(0.0) == (1.0, (m.c_max - 1.0) / 0.1)
+    c, _ = m(0.1 - 1e-12)
+    assert abs(c - m.c_max) < 1e-9
+    assert m(0.25) == (m.c_max, 0.0)           # 늦은 update: c_max 유지
+    assert UpdateMargin(3, 3, 0.95, 0.05, 1.0, 0.1, enabled=False)(0.05) == (1.0, 0.0)
+
+
+# ── worst case 와 row ────────────────────────────────────────────────
+def test_trs_obstacle_against_sampling():
+    """B = min over the ellipsoid: no sampled point is lower, the boundary sampling gets close."""
+    rng = np.random.default_rng(0)
+    ob = Obstacle(0.0, 0.0, 0.47)
+    for _ in range(50):
+        x = np.array([rng.uniform(0.6, 2.0), rng.uniform(-1.5, 1.5), rng.uniform(-3, 3)])
+        P = rand_spd(rng)
+        dp = x[:2]
+        q = np.array([2 * dp[0], 2 * dp[1], 0.0])
+        res = trs_solve(H_OBS, q, P, ETA3)
+        kkt = kkt_residuals(H_OBS, q, P, ETA3, res)
+        assert kkt['stationarity'] < 1e-8 and kkt['second_order'] > -1e-10
+        B = dp @ dp - ob.rho ** 2 + res.value
+        w = rng.normal(size=(20000, 3))
+        w *= (rng.uniform(size=(20000, 1)) ** (1 / 3)) / np.linalg.norm(w, axis=1, keepdims=True)
+        e = (np.linalg.cholesky(ETA3 * P) @ w.T).T
+        hs = np.sum((x[:2] + e[:, :2]) ** 2, axis=1) - ob.rho ** 2
+        assert hs.min() >= B - 1e-9
+        assert hs.min() - B < 0.05 * (1 + abs(B))
+
+
+def test_trcbf_row_is_dB_dt():
+    """a^T u - b - k B = d/dt B(xhat, c P) along the EKF prediction (paper eq:cbfB, Theorem 1)."""
+    rng = np.random.default_rng(1)
+    ob = Obstacle(0.0, 0.0, 0.47)
+    f = SafetyFilter([ob], 'trcbf', 0.2, 0.33, 3.0, ETA3, 0.0, 1.5, 0.38)
+    Q = np.diag([2e-3, 2e-3, 5e-3])
+    for _ in range(200):
+        x = np.array([rng.uniform(0.8, 2), rng.uniform(-1.5, 1.5), rng.uniform(-3, 3)])
+        P = rand_spd(rng)
+        u = np.array([rng.uniform(0.0, 1.5), rng.uniform(-1, 1)])
+        c, c_dot = rng.uniform(1, 4), rng.uniform(0, 30)
+        A, b, infos = f.trcbf_rows(x, P, c, c_dot, Q)
+        pred = A[0] @ u - b[0] - 3.0 * infos[0].B
+        h = 1e-6
+
+        def at(s, x=x, P=P, u=u, c=c, c_dot=c_dot):
+            xs = x + s * x_dot(x, u, 0.2)
+            return robust_value(xs, (c + s * c_dot) * (P + s * p_dot(x, P, u, Q, 0.2)), ob)
+
+        fd = (at(h) - at(-h)) / (2 * h)
+        assert abs(fd - pred) <= 1e-6 * (1 + abs(fd)), (fd, pred)
+
+
+def test_ball_row_is_dB_dt():
+    """TRCBF-ball: a^T u - b - k B = d/dt of the ball value B(xhat, lam_1(P_pp) I)."""
+    rng = np.random.default_rng(17)
+    ob = Obstacle(0.0, 0.0, 0.47)
+    f = SafetyFilter([ob], 'ball', 0.2, 0.33, 3.0, ETA3, 0.0, 1.5, 0.38)
+    Q = np.diag([2e-3, 2e-3, 5e-3])
+
+    def ball_value(x, P):
+        return robust_value(x, np.linalg.eigvalsh(P[:2, :2])[-1] * np.eye(3), ob)
+
+    for _ in range(200):
+        x = np.array([rng.uniform(0.8, 2), rng.uniform(-1.5, 1.5), rng.uniform(-3, 3)])
+        P = rand_spd(rng)
+        u = np.array([rng.uniform(-0.5, 1.5), rng.uniform(-1, 1)])
+        A, b, infos = f.ball_rows(x, P, Q)
+        assert abs(infos[0].B - ball_value(x, P)) < 1e-10
+        pred = A[0] @ u - b[0] - 3.0 * infos[0].B
+        h = 1e-6
+        fd = (ball_value(x + h * x_dot(x, u, 0.2), P + h * p_dot(x, P, u, Q, 0.2))
+              - ball_value(x - h * x_dot(x, u, 0.2), P - h * p_dot(x, P, u, Q, 0.2))) / (2 * h)
+        assert abs(fd - pred) <= 1e-6 * (1 + abs(fd)), (fd, pred)
+
+
+def test_every_filter_satisfies_its_constraints():
+    """The returned u lies in the chosen cone and satisfies the method's own obstacle constraints
+    (mrcbf: its second-order cones; skipped without cvxpy)."""
+    import importlib.util
+    methods = ['nominal', 'trcbf', 'ball']
+    if importlib.util.find_spec('cvxpy') is not None:
+        methods.append('mrcbf')
+    else:
+        print('  (mrcbf skipped: cvxpy not installed)')
+    from trcbf_ros.core.mrcbf import mr_rows, soc_slack
+    rng = np.random.default_rng(18)
+    obs = [Obstacle(0.0, 0.0, 0.47), Obstacle(0.9, 0.6, 0.47)]
+    Q = np.diag([2e-3, 2e-3, 5e-3])
+    for meth in methods:
+        f = SafetyFilter(obs, meth, 0.2, 0.33, 3.0, ETA3, 0.0, 1.0, 0.38, w_omega=0.1,
+                         reverse=True, v_rev=0.5)
+        n_ok = 0
+        for _ in range(60 if meth == 'mrcbf' else 200):
+            x = np.array([rng.uniform(-1.6, -0.5), rng.uniform(-0.8, 0.8), rng.uniform(-0.8, 0.8)])
+            P = rand_spd(rng, scale=0.03)
+            u_des = np.array([rng.uniform(0.2, 1.0), rng.uniform(-1, 1)])
+            lo, hi = sorted(rng.uniform(-0.38, 0.38, 2))
+            res = f.solve(u_des, x, P, 1.0, 0.0, Q, lo, hi)
+            if not res.feasible:
+                continue
+            n_ok += 1
+            A_in, b_in = f.input_rows(lo, hi, res.cone == CONE_FORWARD)
+            assert np.all(np.array(A_in) @ res.u >= np.array(b_in) - 1e-7), (meth, res.u)
+            if meth == 'mrcbf':
+                assert np.all(soc_slack(mr_rows(obs, x, P, ETA3, 3.0, 0.2), res.u) >= -1e-5)
+            else:
+                rows = {'nominal': lambda: f.nominal_rows(x),
+                        'trcbf': lambda: f.trcbf_rows(x, P, 1.0, 0.0, Q),
+                        'ball': lambda: f.ball_rows(x, P, Q)}[meth]()
+                assert np.all(np.array(rows[0]) @ res.u >= np.array(rows[1]) - 1e-7), (meth, res.u)
+        assert n_ok > 20, (meth, n_ok)
+
+
+def test_nominal_row_is_dh_dt():
+    rng = np.random.default_rng(2)
+    ob = Obstacle(0.3, -0.2, 0.47)
+    f = SafetyFilter([ob], 'nominal', 0.2, 0.33, 2.0, ETA3, 0.0, 1.5, 0.38)
+    for _ in range(50):
+        x = np.array([rng.uniform(1, 2), rng.uniform(-1, 1), rng.uniform(-3, 3)])
+        u = np.array([rng.uniform(0, 1.5), rng.uniform(-1, 1)])
+        A, b, infos = f.nominal_rows(x)
+        hfun = lambda z: float(np.sum((z[:2] - (ob.cx, ob.cy)) ** 2) - ob.rho ** 2)  # noqa: E731
+        fd = (hfun(x + 1e-6 * x_dot(x, u, 0.2)) - hfun(x - 1e-6 * x_dot(x, u, 0.2))) / 2e-6
+        assert abs(A[0] @ u - fd) < 1e-6 and abs(b[0] + 2.0 * hfun(x)) < 1e-12
+
+
+# ── QP 와 입력 집합 ──────────────────────────────────────────────────
+def test_qp_is_projection():
+    """u is feasible and <u_des - u, v - u> <= 0 for feasible v (projection onto a convex set)."""
+    rng = np.random.default_rng(3)
+    n_checked = 0
+    for _ in range(300):
+        m = rng.integers(1, 8)
+        A = rng.normal(size=(m, 2))
+        b = rng.normal(size=m) - 1.0
+        u_des = rng.normal(size=2) * 3
+        u, ok, _ = qp.project(u_des, A, b)
+        V = rng.normal(size=(4000, 2)) * 5
+        feas = np.all(V @ A.T >= b, axis=1)
+        if not ok:
+            assert not feas.any()
+            continue
+        assert np.all(A @ u >= b - 1e-8)
+        if feas.any():
+            assert np.max((V[feas] - u) @ (u_des - u)) <= 1e-7 * (1 + np.linalg.norm(u_des - u))
+            n_checked += 1
+    assert n_checked > 100
+    _, ok, _ = qp.project([0.0, 0.0], [[1.0, 0.0], [-1.0, 0.0]], [1.0, 0.0])  # u >= 1 and u <= 0
+    assert not ok
+
+
+def test_input_rows_match_steering_bounds():
+    f = SafetyFilter([], 'none', 0.2, 0.33, 1.0, ETA3, 0.0, 1.5, 0.38)
+    A, b = (np.array(z) for z in f.input_rows(0.04, 0.16))
+    rng = np.random.default_rng(4)
+    for _ in range(2000):
+        u = np.array([rng.uniform(0.01, 1.5), rng.uniform(-2, 2)])
+        inside = bool(np.all(A @ u >= b - 1e-12))
+        delta = omega_to_steer(u[0], u[1], 0.33)
+        assert inside == (0.04 - 1e-9 <= delta <= 0.16 + 1e-9), (u, delta)
+    # at v = 0 the steering rows force omega = 0: a point behind the cone projects to the origin
+    u0, ok, _ = qp.project([-1.0, 0.05], A, b)
+    assert ok and np.allclose(u0, 0.0, atol=1e-12), u0
+
+
+def test_reverse_rows_match_steering_bounds():
+    """Reverse cone: -v_rev <= v <= 0 and delta = atan(omega L / v) in the window; no v > 0;
+    at v = 0 only omega = 0."""
+    f = SafetyFilter([], 'none', 0.2, 0.33, 1.0, ETA3, 0.0, 1.5, 0.38, reverse=True, v_rev=0.5)
+    A, b = (np.array(z) for z in f.input_rows(-0.1, 0.25, forward=False))
+    rng = np.random.default_rng(14)
+    for _ in range(3000):
+        u = np.array([rng.uniform(-0.8, 0.5), rng.uniform(-2, 2)])
+        if abs(u[0]) < 0.01:
+            continue
+        inside = bool(np.all(A @ u >= b - 1e-12))
+        delta = omega_to_steer(u[0], u[1], 0.33)
+        want = -0.5 <= u[0] < 0.0 and -0.1 - 1e-9 <= delta <= 0.25 + 1e-9
+        assert inside == want, (u, delta)
+    assert np.all(A @ np.zeros(2) >= b)                          # v = 0, omega = 0 is in
+    assert not np.all(A @ np.array([0.0, 0.1]) >= b - 1e-12)     # no turning in place
+
+
+def test_weighted_two_cone_qp_is_optimal():
+    """project() minimizes (v - v_d)^2 + w (omega - omega_d)^2 over the union of the cones intersected
+    with the obstacle rows: no feasible sample of either cone is cheaper."""
+    rng = np.random.default_rng(15)
+    n_rev = 0
+    for _ in range(200):
+        w = float(rng.choice([1.0, 0.3, 0.1, 0.03]))
+        f = SafetyFilter([], 'none', 0.2, 0.33, 1.0, ETA3, 0.0, 1.0, 0.38, w_omega=w,
+                         reverse=True, v_rev=0.5)
+        m = int(rng.integers(0, 3))
+        Ab = rng.normal(size=(m, 2))
+        bb = rng.normal(size=m) * 0.3
+        u_des = np.array([rng.uniform(0, 1.0), rng.uniform(-1.5, 1.5)])
+        lo, hi = sorted(rng.uniform(-0.38, 0.38, 2))
+        u, ok, _, cone = f.project(u_des, Ab, bb, lo, hi)
+        V = np.column_stack([rng.uniform(-0.5, 1.0, 20000), rng.uniform(-2.5, 2.5, 20000)])
+        feas = np.zeros(len(V), dtype=bool)
+        for fwd in (True, False):
+            A_in, b_in = f.input_rows(lo, hi, fwd)
+            A = np.array(A_in + [list(r) for r in Ab], dtype=float)
+            bv = np.array(b_in + list(bb), dtype=float)
+            feas |= np.all(V @ A.T >= bv - 1e-12, axis=1)
+        if not ok:
+            assert not feas.any()
+            continue
+        n_rev += cone == CONE_REVERSE
+        assert (u[0] <= 1e-12) if cone == CONE_REVERSE else (u[0] >= -1e-12), (u, cone)
+        cost = (u[0] - u_des[0]) ** 2 + w * (u[1] - u_des[1]) ** 2
+        cv = (V[feas, 0] - u_des[0]) ** 2 + w * (V[feas, 1] - u_des[1]) ** 2
+        assert cv.size == 0 or cost <= cv.min() + 1e-9, (cost, cv.min())
+    assert n_rev > 5, n_rev
+
+
+def test_reverse_when_forward_is_blocked():
+    """A row that forbids v >= 0 leaves only the reverse cone; without reverse it is infeasible."""
+    for reverse in (True, False):
+        f = SafetyFilter([], 'none', 0.2, 0.33, 1.0, ETA3, 0.0, 1.0, 0.38, w_omega=0.1,
+                         reverse=reverse, v_rev=0.4)
+        u, ok, _, cone = f.project([0.5, 0.2], [[-1.0, 0.0]], [0.1])     # v <= -0.1
+        if reverse:
+            assert ok and cone == CONE_REVERSE and -0.4 - 1e-12 <= u[0] <= -0.1 + 1e-12, (u, cone)
+        else:
+            assert not ok
+    f = SafetyFilter([], 'none', 0.2, 0.33, 1.0, ETA3, 0.0, 1.0, 0.38, w_omega=0.1, reverse=True,
+                     v_rev=0.4)
+    _, ok, _, cone = f.project([0.5, 0.2], [], [])                         # free road: forward
+    assert ok and cone == CONE_FORWARD
+
+
+def test_default_filter_is_plain_projection():
+    """w_omega = 1, no reverse: the same arithmetic as before the weight and reverse were added."""
+    rng = np.random.default_rng(16)
+    f = SafetyFilter([], 'none', 0.2, 0.33, 1.0, ETA3, 0.0, 1.5, 0.38)
+    for _ in range(200):
+        Ab = rng.normal(size=(2, 2))
+        bb = rng.normal(size=2) * 0.3
+        u_des = rng.normal(size=2)
+        A_in, b_in = f.input_rows(-0.3, 0.2)
+        u0, ok0, act0 = qp.project(u_des, np.array(A_in + [list(r) for r in Ab]),
+                                   np.array(b_in + list(bb)))
+        u1, ok1, act1, _ = f.project(u_des, Ab, bb, -0.3, 0.2)
+        assert ok0 == ok1 and np.array_equal(u0, u1) and np.array_equal(act0, act1)
+
+
+def test_steer_window_respects_servo_rate():
+    """The window is exactly the servo command +- rate*dt around the last command, mapped."""
+    cfg = Config()
+    step = cfg.max_steer_rate / cfg.control_rate
+    for cmd_prev in np.linspace(-0.4, 0.4, 41):
+        d_prev = cfg.cmd_to_act(cmd_prev)
+        lo, hi = cfg.steer_window(d_prev)
+        assert abs(cfg.act_to_cmd(hi) - min(0.4, cmd_prev + step)) < 1e-12
+        assert abs(cfg.act_to_cmd(lo) - max(-0.4, cmd_prev - step)) < 1e-12
+
+
+def test_measurement_schedule_under_jitter():
+    """Updates every N ticks whatever the tick times; c reaches c_max at the update (Cor. 2)."""
+    if not os.path.isfile(TRACK):
+        print('  (skip: mlcs_mpc waypoints not found)')
+        return
+    from trcbf_ros.core.controller import TrcbfController
+    from trcbf_ros.core.sim import start_pose
+    cfg = Config(margin=True)
+    ctrl = TrcbfController(cfg, load_path(TRACK))
+    rng = np.random.default_rng(6)
+    t, rear = 1.7e9, start_pose(load_path(TRACK))       # epoch-like times, as in the node
+    ctrl.reset(t, rear, 0)
+    meas, cs = [], []
+    for _ in range(500):
+        t += 0.02 + rng.uniform(-1e-3, 1e-3)
+        r = ctrl.step(t, rear, bench=True).row
+        meas.append(r['meas'])
+        cs.append(r['c'])
+    idx = np.flatnonzero(meas)
+    assert np.all(np.diff(idx) == 5), np.diff(idx)
+    c_end = 1.0 + (ctrl.margin.c_max - 1.0) * 4 / 5     # last tick before an update
+    assert all(abs(cs[i - 1] - c_end) < 1e-12 for i in idx[1:])
+    assert all(cs[i] == 1.0 for i in idx)
+
+
+# ── EKF ──────────────────────────────────────────────────────────────
+def test_ekf_consistency_static():
+    """Static truth, Q = 0: average NEES over the updates is n = 3."""
+    rng = np.random.default_rng(5)
+    nees = []
+    for trial in range(200):
+        x = np.array([rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-3, 3)])
+        src = MeasurementSource(trial, 'aniso', 0.05, 0.05, 0.15, 0.03)
+        ekf = PoseEKF(0.2, np.zeros((3, 3)))
+        y = src.sample(x)
+        ekf.reset(y, src.cov(y[2]))
+        for _ in range(5):
+            ekf.predict(np.zeros(2), 0.1)
+            ekf.update(src.sample(x), src.cov(x[2]))
+        e = x - ekf.xhat
+        e[2] = (e[2] + math.pi) % (2 * math.pi) - math.pi
+        nees.append(e @ np.linalg.solve(ekf.P, e))
+    assert 2.5 < np.mean(nees) < 3.5, np.mean(nees)
+
+
+def test_meas_cov_aniso_frame():
+    R = meas_cov(math.pi / 2, 'aniso', 0.05, 0.05, 0.15, 0.03)
+    assert abs(R[1, 1] - 0.15 ** 2) < 1e-12 and abs(R[0, 0] - 0.03 ** 2) < 1e-12  # 앞(+y)이 sigma_par
+
+
+# ── pure pursuit ─────────────────────────────────────────────────────
+def test_pure_pursuit_on_circle():
+    R, L, d = 1.0, 0.33, 0.2
+    t = np.linspace(0, 2 * math.pi, 2000, endpoint=False)
+    pp = PurePursuit(np.c_[R * np.cos(t), R * np.sin(t)], L, d, 0.6, 1.0, 0.5)
+    rear, yaw = np.array([R, 0.0]), math.pi / 2              # CCW, rear axle on the circle
+    xhat = np.array([rear[0] + d * math.cos(yaw), rear[1] + d * math.sin(yaw), yaw])
+    u, _, _ = pp.command(xhat)
+    delta = omega_to_steer(u[0], u[1], L)
+    assert abs(delta - math.atan(L / R)) < 0.01, delta
+
+
+# ── 설정 파일 ────────────────────────────────────────────────────────
+def test_frenet_obstacles():
+    """Frenet round trip on the track; the default (s, d) reproduce the former mocap coordinates;
+    obs_lateral moves every obstacle to that distance from the path on its own side."""
+    if not os.path.isfile(TRACK):
+        print('  (skip: mlcs_mpc waypoints not found)')
+        return
+    from trcbf_ros.core.frenet import ClosedPath
+    xy = load_path(TRACK)
+    path = ClosedPath(xy)
+    rng = np.random.default_rng(3)
+    # piecewise-linear path: inside a vertex the foot may move to the next segment
+    for _ in range(50):
+        s, d = rng.uniform(0, path.length), rng.uniform(-0.3, 0.3)
+        s2, d2 = path.project(path.to_xy(s, d))
+        assert abs(((s2 - s + path.length / 2) % path.length) - path.length / 2) < 0.01
+        assert abs(d2 - d) < 1e-3
+    old = [(-0.283, 1.033), (-1.730, -0.558), (0.435, -1.282)]  # obs_x / obs_y before 2026-11-26
+    for ob, (x, y) in zip(Config().obstacles(xy), old, strict=True):
+        assert math.hypot(ob.cx - x, ob.cy - y) < 2e-3, (ob, x, y)
+    cfg = Config(obs_lateral=0.3)
+    for ob, (_, d0, _) in zip(cfg.obstacles(xy), Config().obstacle_sd(), strict=True):
+        s, d = path.project((ob.cx, ob.cy))
+        assert abs(abs(d) - 0.3) < 1e-6 and d * d0 > 0, (s, d, d0)
+
+
+def test_state_to_rear():
+    """Front-axle report -> rear axle: L behind along the heading, same yaw/vx/r, vy - L r; the
+    control point d ahead of the rear axle is L - d behind the front axle."""
+    L, d = 0.33, 0.2
+    rng = np.random.default_rng(5)
+    for _ in range(50):
+        rear = np.array([*rng.uniform(-3, 3, 2), rng.uniform(-math.pi, math.pi)])
+        vx, r = rng.uniform(-1, 2), rng.uniform(-2, 2)
+        front = (rear[0] + L * math.cos(rear[2]), rear[1] + L * math.sin(rear[2]), rear[2])
+        pose, tw = state_to_rear(front, (vx, L * r, r), 'front', L)
+        assert np.allclose(pose, rear, atol=1e-12) and np.allclose(tw, (vx, 0.0, r), atol=1e-12)
+        x = rear_to_point(*pose, d)
+        assert np.allclose(x[:2], np.array(front[:2]) - (L - d) * np.array([math.cos(rear[2]), math.sin(rear[2])]))
+        assert state_to_rear(rear, (vx, 0.1, r), 'rear', L) == (tuple(rear), (vx, 0.1, r))
+    try:
+        state_to_rear(rear, (0, 0, 0), 'center', L)
+        raise AssertionError('unknown ref accepted')
+    except ValueError:
+        pass
+
+
+def test_yaml_keys_are_parameters():
+    """Every key in config/trcbf.yaml is a Config field or a node parameter, and every Config
+    field except the ones the launch takes from mlcs_mpc hmpc.yaml is in the yaml."""
+    from dataclasses import fields
+    keys = re.findall(r'^\s{4}(\w+):', open(os.path.join(PKG, 'config', 'trcbf.yaml')).read(), re.M)
+    node_src = open(os.path.join(PKG, 'trcbf_ros', 'trcbf_node.py')).read()
+    node_params = set(re.findall(r"declare_parameter\('(\w+)'", node_src))
+    cfg_fields = {f.name for f in fields(Config)}
+    unknown = set(keys) - cfg_fields - node_params
+    assert not unknown, unknown
+    from_hmpc = {'steer_map_cmd', 'steer_map_act', 'max_steer', 'max_steer_rate'}
+    missing = cfg_fields - set(keys) - from_hmpc
+    assert not missing, missing
+
+
+def test_yaml_config_loads():
+    """load_config(config/trcbf.yaml) gives a valid Config with the car settings."""
+    try:
+        import yaml  # noqa: F401
+    except ImportError:
+        print('  (skip: PyYAML not installed)')
+        return
+    cfg = load_config(YAML)
+    cfg.validate()
+    assert cfg.method == 'trcbf' and cfg.reverse and cfg.w_omega == 0.1 and cfg.gamma == 0.99
+    assert cfg.v_rev() == min(cfg.v_rev_max, cfg.v_ref)
+    assert cfg.steer_map_cmd == Config().steer_map_cmd          # not in the yaml: from hmpc.yaml
+
+
+# ── 폐루프 (ROS 없이) ────────────────────────────────────────────────
+def test_closed_loop_smoke():
+    """trcbf on the default track. Deterministic plant (no process noise): safe, B stays (nearly)
+    nonnegative and the car keeps moving. Plant with process noise of intensity Q (EKF model
+    exact): coverage near gamma -- the theory only promises P(x(t) in C) >= gamma at each t."""
+    if not os.path.isfile(TRACK):
+        print('  (skip: mlcs_mpc waypoints not found)')
+        return
+    from trcbf_ros.core.sim import simulate, summarize
+    path, n_obs = load_path(TRACK), len(Config().obs_s)
+    rows = simulate(Config(), path, 0, 20.0, process_noise=False)
+    s = summarize(rows, n_obs)
+    g = np.array([[r['gt_x'], r['gt_y']] for r in rows])
+    dist = float(np.sum(np.hypot(*np.diff(g, axis=0).T)))
+    assert not s['unsafe'], s
+    # B(xhat, P) < 0 happens after an infeasible tick: the car is stopped (u = 0) and P_dot = Q > 0
+    # keeps shrinking B until the next measurement; between feasible ticks the shortfall of the
+    # zero-order hold is ~1e-5
+    assert s['min_B'] > -0.05, s
+    assert dist > 10.0, dist
+    cov = np.mean([summarize(simulate(Config(), path, k, 20.0), n_obs)['coverage'] for k in range(3)])
+    assert 0.85 < cov <= 1.0, cov
+
+
+def test_closed_loop_blocked_path_with_reverse():
+    """Car settings of the yaml, obstacles on the path (obs_lateral 0), deterministic plant: trcbf and
+    ball stay safe, and the filter uses the reverse cone. mrcbf: one short run and its solve time."""
+    if not os.path.isfile(TRACK):
+        print('  (skip: mlcs_mpc waypoints not found)')
+        return
+    try:
+        base = load_config(YAML, obs_lateral=0.0)
+    except ImportError:
+        print('  (skip: PyYAML not installed)')
+        return
+    from dataclasses import replace
+
+    from trcbf_ros.core.sim import simulate, summarize
+    path = load_path(TRACK)
+    for meth in ('trcbf', 'ball'):
+        rows = simulate(replace(base, method=meth), path, 0, 25.0, process_noise=False)
+        s = summarize(rows, len(base.obs_s))
+        assert not s['unsafe'], (meth, s)
+        assert any(r['cone'] == CONE_REVERSE for r in rows), meth
+    import importlib.util
+    if importlib.util.find_spec('cvxpy') is None:
+        print('  (mrcbf skipped: cvxpy not installed)')
+        return
+    rows = simulate(replace(base, method='mrcbf'), path, 0, 6.0, process_noise=False)
+    s = summarize(rows, len(base.obs_s))
+    g = np.array([[r['gt_x'], r['gt_y']] for r in rows])
+    assert not s['unsafe'], s
+    assert sum(r['feasible'] for r in rows) > len(rows) // 2, s       # the solver really runs
+    assert float(np.sum(np.hypot(*np.diff(g, axis=0).T))) > 1.0
+    print(f"  mrcbf solve p95 {s['solve_ms_p95']:.1f} ms (this machine)")
+
+
+if __name__ == '__main__':
+    pats = sys.argv[1:]
+    tests = [(n, f) for n, f in sorted(globals().items())
+             if n.startswith('test_') and callable(f) and (not pats or any(p in n for p in pats))]
+    failed = 0
+    for name, fn in tests:
+        try:
+            fn()
+            print(f'✓ {name}')
+        except Exception as exc:  # noqa: BLE001
+            failed += 1
+            print(f'✗ {name}: {type(exc).__name__}: {exc}')
+    print(f'{len(tests) - failed}/{len(tests)} 통과')
+    sys.exit(1 if failed else 0)
