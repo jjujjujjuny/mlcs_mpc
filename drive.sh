@@ -1013,6 +1013,7 @@ trcbf)
     arm_cleanup
     start_natnet
     start_bringup
+    start_bridge               # 노트북 RViz·제어판 (hmpc 모드만 띄우던 것 — 11-30 RViz 에 아무것도 안 나옴)
     log "TRCBF: ros2 launch trcbf_ros trcbf.launch.py $*"
     ros2 launch trcbf_ros trcbf.launch.py "$@"
     ;;

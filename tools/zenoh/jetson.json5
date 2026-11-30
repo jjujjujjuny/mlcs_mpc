@@ -34,6 +34,7 @@
           "^/hmpc/centerline$",             // MPCC 기준 중심선 (2초마다, 작음)
           "^/obstacle/markers$",
           "^/track/.*", "^/viz/car$",
+          "^/trcbf/markers$", "^/trcbf/status$",   // TRCBF 노드 (11-30) — 장애물·추정 타원 등
           "^/sensors/core$",              // 제어판 배터리·VESC (2 Hz 로 솎음)
           // 뺀 것: /trajectory_node_list /constraint_list (맵 전체 노드라 수백 KB, 33Hz)
           //        /viz/trail (최대 2000 포즈를 매번 통째로)
@@ -54,6 +55,7 @@
         "^/hmpc/opponent_markers$=5",
         "^/obstacle/markers$=5",
         "^/viz/car$=10",
+        "^/trcbf/markers$=10", "^/trcbf/status$=5",
         "^/map$=0.5",
         "^/sensors/core$=2",
       ],
