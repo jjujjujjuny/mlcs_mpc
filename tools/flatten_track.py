@@ -3,7 +3,8 @@
 import numpy as np, sys
 from scipy.optimize import minimize
 KMAX=float(sys.argv[1]) if len(sys.argv)>1 else 1.0
-c=np.genfromtxt('/home/mlcs/mlcs_mpc/lab_map/data/tracks/megalab_wide/prep_megalab_wide.csv',delimiter=',',names=True)
+SRC=sys.argv[sys.argv.index('--from')+1] if '--from' in sys.argv else '/home/mlcs/mlcs_mpc/lab_map/data/tracks/megalab_wide/prep_megalab_wide.csv'
+c=np.genfromtxt(SRC,delimiter=',',names=True)   # 시작 모양 (--from: s,x,y,... 표)
 x0,y0=c['x'],c['y']
 # 호 길이 매개변수 t∈[0,2π)
 seg=np.hypot(np.diff(np.r_[x0,x0[0]]),np.diff(np.r_[y0,y0[0]])); L=seg.sum()
