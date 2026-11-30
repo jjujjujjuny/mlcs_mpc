@@ -62,7 +62,10 @@ class PathRecorder(Node):
                   f'간격 {self.min_dist * 100:.0f} cm')
 
     def _say(self, s, warn=False):
-        (self.get_logger().warn if warn else self.get_logger().info)(s)
+        # ★ rclpy 는 같은 줄에서 info/warn 을 번갈아 부르면 ValueError ('severity cannot be changed') —
+        #   11-30 17:08 기록 중 X 를 한 번 더 눌러 '이미 기록 중' 경고를 내다 노드가 죽고 2.5 분 주행이 날아갔다.
+        #   그래서 ROS 로거는 info 한 가지만 쓰고, 경고는 글머리로 표시한다
+        self.get_logger().info(('⚠ ' if warn else '') + s)
         print(s, flush=True)
 
     @staticmethod
@@ -90,6 +93,12 @@ class PathRecorder(Node):
         return now and not was
 
     def _joy(self, msg):
+        try:
+            self._joy_impl(msg)
+        except Exception as e:      # 어떤 오류도 기록을 멈추게 하지 않는다
+            print(f'버튼 처리 오류 (기록은 계속): {e!r}', flush=True)
+
+    def _joy_impl(self, msg):
         down = [i for i, b in enumerate(msg.buttons) if b and not self.prev_btn.get(('raw', i), False)]
         for i, b in enumerate(msg.buttons):
             self.prev_btn[('raw', i)] = bool(b)
@@ -107,6 +116,12 @@ class PathRecorder(Node):
             self._finish()
 
     def _state(self, m):
+        try:
+            self._state_impl(m)
+        except Exception as e:
+            print(f'위치 처리 오류 (기록은 계속): {e!r}', flush=True)
+
+    def _state_impl(self, m):
         p = m.pose.pose.position
         self.v = m.twist.twist.linear.x
         x, y = p.x, p.y
