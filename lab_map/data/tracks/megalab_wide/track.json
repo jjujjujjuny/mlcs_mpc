@@ -1,6 +1,6 @@
 {
   "name": "megalab_wide",
-  "created": "2026-11-30T17:17:55",
+  "created": "2026-11-30T17:44:12",
   "source": "tools/track_from_lap.py (수동 주행 기록 src/mlcs_mpc/waypoints/megalab_wide_smooth.csv 의 1번째 바퀴)",
   "coordinate_frame": {
     "name": "mocap_world",
@@ -13,51 +13,51 @@
     "spline": "scipy.interpolate.splprep(k=3, per=1) — 근사 평활",
     "smooth_dev_m": 0.01,
     "spacing_m": 0.05,
-    "half_width_m": 0.35,
+    "half_width_m": 0.3,
     "width_right_m": [
-      0.35,
-      0.35
+      0.3,
+      0.3
     ],
     "width_left_m": [
-      0.35,
-      0.35
+      0.3,
+      0.3
     ]
   },
   "vehicle_limits": {
     "wheelbase": 0.33,
-    "max_steer": 0.5,
-    "kappa_limit": 1.6554620904357287,
-    "r_min_car": 0.6040609481651091
+    "max_steer": 0.58,
+    "kappa_limit": 1.9853589356409338,
+    "r_min_car": 0.5036872587863664
   },
   "geometry": {
     "closed": true,
-    "path_length_m": 16.803285102532808,
-    "num_points": 337,
-    "max_abs_kappa": 1.7870972692162457,
-    "min_radius_m": 0.5595666320046265,
-    "infeasible_fraction": 0.005934718100890208,
-    "infeasible_points": 2,
-    "infeasible_longest_run_m": 0.1,
+    "path_length_m": 15.128300841192546,
+    "num_points": 303,
+    "max_abs_kappa": 1.9218221289729198,
+    "min_radius_m": 0.5203395178587263,
+    "infeasible_fraction": 0.0,
+    "infeasible_points": 0,
+    "infeasible_longest_run_m": 0.0,
     "max_bad_run_m": 0.15,
     "wall_fold_points": 0,
     "wall_fold_longest_run_m": 0.0,
-    "winding_number": 0.9988582538211453,
-    "enclosed_area_m2": 12.584132639040206,
-    "track_width_m": 0.7,
-    "wall_to_boundary_clearance_m": 0.05315739670320216,
+    "winding_number": 0.9993936417961464,
+    "enclosed_area_m2": 10.716290893808633,
+    "track_width_m": 0.6,
+    "wall_to_boundary_clearance_m": 0.11495352051252367,
     "inside_lab_boundary": true
   },
   "hypermpc_preprocessed": {
     "note": "저자 track_preprocesor.TrackReader 로 낸 값. prep_<이름>.csv 는 ./drive.sh preptrack 으로 만든다",
-    "rmse_m": 0.02416298320005913,
-    "num_points": 83,
-    "spacing_m": 0.2010084103204525,
-    "path_length_m": 16.683698056597557,
-    "min_radius_m": 0.6240405869996144,
+    "rmse_m": 0.02182171854392266,
+    "num_points": 75,
+    "spacing_m": 0.20013581908189298,
+    "path_length_m": 15.010186431141975,
+    "min_radius_m": 0.605814546601069,
     "infeasible_fraction": 0.0,
     "track_width_corrected_m": [
-      0.5893654946548862,
-      0.6985711524489027
+      0.5095409675679226,
+      0.595241100027106
     ]
   }
 }
