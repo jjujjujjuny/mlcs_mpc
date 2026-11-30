@@ -468,7 +468,7 @@ class Panel(QtWidgets.QWidget):
             g.addWidget(w, 0, 2 * c + 1)
         self.tc_scen = nofocus(QtWidgets.QComboBox())
         self.tc_scen.addItem('기본 (장애물 3개, 1108_5 기준 배치)', '')
-        self.tc_scen.addItem('obs1 — 직선 경로 위 장애물 1개', 'obs1')
+        self.tc_scen.addItem('side1 — 직선, 경로 옆 0.4 m 장애물 1개', 'side1')
         self.tc_scen.setToolTip('src/trcbf_ros/config/scenario_<이름>.yaml 을 trcbf.yaml 위에 덮어쓴다\n'
                                 'method none 이면 장애물은 RViz 에만 보이고 피하지 않는다')
         g.addWidget(QtWidgets.QLabel('장애물'), 1, 0)

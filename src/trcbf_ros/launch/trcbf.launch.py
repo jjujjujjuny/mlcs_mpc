@@ -70,7 +70,7 @@ def generate_launch_description():
         DeclareLaunchArgument('v_ref', default_value=''),
         DeclareLaunchArgument('lookahead', default_value='', description='pure pursuit L_d [m] (11-30 젯슨 제어판)'),
         DeclareLaunchArgument('scenario', default_value='',
-                              description='config/scenario_<이름>.yaml 을 trcbf.yaml 위에 (예: obs1 = O자 직선 경로 위 장애물 1개)'),
+                              description='config/scenario_<이름>.yaml 을 trcbf.yaml 위에 (예: side1 = O자 직선, 경로 옆 0.4 m 장애물 1개)'),
         DeclareLaunchArgument('waypoints', default_value='', description='웨이포인트 CSV'),
         DeclareLaunchArgument('max_time', default_value='', description='run 길이 [s]'),
         DeclareLaunchArgument('tag', default_value=''),
