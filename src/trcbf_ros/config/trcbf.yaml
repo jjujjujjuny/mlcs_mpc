@@ -54,6 +54,9 @@
     seed: 0                     # run k 의 noise seed = seed + k (모든 filter 가 같은 noise 열)
     q_pos: 0.002                # EKF process noise [m²/s] — 구동기 지연을 덮을 만큼. 주행 로그로 맞출 것
     q_theta: 0.005              # [rad²/s]
+    q_pos_v: 0.0                # 속도 비례분: Q(v) = Q + |v|·diag(q_pos_v, q_pos_v, q_theta_v) — 움직인 거리만큼 오차가 쌓인다 [m²/m]
+    q_theta_v: 0.0              # [rad²/m]. 0 이면 지금처럼 Q 상수
+    eta_dof: 3                  # η = χ²_{eta_dof,γ}. 3 = 자세 전체, 2 = 위치만 (barrier 가 위치에만 달려 있어 충분, 타원이 작아진다)
 
     # ── nominal controller (pure pursuit) ───────────────────────────
     waypoint_file: 'o_track.csv'   # ★ 11-30: O자 (파일 순서 = 시계 방향, 메인 PC PP 시뮬과 같음). 원래 '1108_5_track_mocap.csv'

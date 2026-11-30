@@ -8,7 +8,8 @@ the same seed. The mocap pose itself is used only as ground truth.
     anisotropic   R_pp = Rot(theta) diag(sigma_par^2, sigma_perp^2) Rot(theta)^T   (body frame)
 
 Between measurements the EKF integrates  xhat_dot = g(xhat) u,  P_dot = F P + P F^T + Q  with the
-input that was actually commanded (zero-order hold). At t_k it applies the Kalman update with
+input that was actually commanded (zero-order hold), optionally with Q(v) = Q + |v| Q_v (process
+noise that grows with the distance driven; see filter.py). At t_k it applies the Kalman update with
 C = I (Joseph form, heading innovation wrapped).
 """
 
@@ -58,9 +59,10 @@ class MeasurementSource:
 class PoseEKF:
     """Continuous-discrete EKF of the control-point pose."""
 
-    def __init__(self, d, Q):
+    def __init__(self, d, Q, Q_v=None):
         self.d = float(d)
         self.Q = np.asarray(Q, dtype=float)
+        self.Q_v = np.zeros((3, 3)) if Q_v is None else np.asarray(Q_v, dtype=float)
         self.xhat = np.zeros(3)
         self.P = np.eye(3)
 
@@ -70,7 +72,7 @@ class PoseEKF:
         self.P = np.array(R, dtype=float)
 
     def _rates(self, x, P, u):
-        return x_dot(x, u, self.d), p_dot(x, P, u, self.Q, self.d)
+        return x_dot(x, u, self.d), p_dot(x, P, u, self.Q + abs(u[0]) * self.Q_v, self.d)
 
     def predict(self, u, dt):
         """Integrate the prediction ODE over dt with u held constant (RK4)."""
