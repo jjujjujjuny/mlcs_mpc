@@ -1,0 +1,63 @@
+{
+  "name": "lab1130",
+  "created": "2026-11-30T16:50:22",
+  "source": "tools/track_from_lap.py (수동 주행 기록 src/mlcs_mpc/waypoints/lab1130_smooth.csv 의 1번째 바퀴)",
+  "coordinate_frame": {
+    "name": "mocap_world",
+    "unit": "meter",
+    "note": "경계 JSON 과 같은 프레임. /car/pose 와 변환 없이 비교 가능"
+  },
+  "boundary_source": "lab_map/data/boundary/lab_1130_union.json",
+  "generation": {
+    "clicked_points": [],
+    "spline": "scipy.interpolate.splprep(k=3, per=1) — 근사 평활",
+    "smooth_dev_m": 0.01,
+    "spacing_m": 0.05,
+    "half_width_m": 0.25,
+    "width_right_m": [
+      0.25,
+      0.25
+    ],
+    "width_left_m": [
+      0.25,
+      0.25
+    ]
+  },
+  "vehicle_limits": {
+    "wheelbase": 0.33,
+    "max_steer": 0.5,
+    "kappa_limit": 1.6554620904357287,
+    "r_min_car": 0.6040609481651091
+  },
+  "geometry": {
+    "closed": true,
+    "path_length_m": 16.803285102532808,
+    "num_points": 337,
+    "max_abs_kappa": 1.7870972692162457,
+    "min_radius_m": 0.5595666320046265,
+    "infeasible_fraction": 0.005934718100890208,
+    "infeasible_points": 2,
+    "infeasible_longest_run_m": 0.1,
+    "max_bad_run_m": 0.15,
+    "wall_fold_points": 0,
+    "wall_fold_longest_run_m": 0.0,
+    "winding_number": 0.9988582538211453,
+    "enclosed_area_m2": 12.584132639040206,
+    "track_width_m": 0.5,
+    "wall_to_boundary_clearance_m": 0.14918344462256156,
+    "inside_lab_boundary": true
+  },
+  "hypermpc_preprocessed": {
+    "note": "저자 track_preprocesor.TrackReader 로 낸 값. prep_<이름>.csv 는 ./drive.sh preptrack 으로 만든다",
+    "rmse_m": 0.017255075789223372,
+    "num_points": 83,
+    "spacing_m": 0.20188622043054583,
+    "path_length_m": 16.756556295735304,
+    "min_radius_m": 0.6544016964145966,
+    "infeasible_fraction": 0.0,
+    "track_width_corrected_m": [
+      0.4321335360548423,
+      0.4915215487863488
+    ]
+  }
+}
