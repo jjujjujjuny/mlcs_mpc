@@ -68,6 +68,7 @@ def generate_launch_description():
         DeclareLaunchArgument('seed', default_value='', description='noise seed (run k 는 seed+k)'),
         DeclareLaunchArgument('k_alpha', default_value=''),
         DeclareLaunchArgument('v_ref', default_value=''),
+        DeclareLaunchArgument('lookahead', default_value='', description='pure pursuit L_d [m] (11-30 젯슨 제어판)'),
         DeclareLaunchArgument('waypoints', default_value='', description='웨이포인트 CSV'),
         DeclareLaunchArgument('max_time', default_value='', description='run 길이 [s]'),
         DeclareLaunchArgument('tag', default_value=''),
@@ -118,7 +119,7 @@ def generate_launch_description():
         if arg('bench'):
             over['bench'] = truthy(arg('bench'))
         for name, conv in (('method', str), ('noise', str), ('waypoints', str), ('tag', str),
-                           ('seed', int), ('k_alpha', float), ('v_ref', float), ('max_time', float),
+                           ('seed', int), ('k_alpha', float), ('v_ref', float), ('lookahead', float), ('max_time', float),
                            ('obs_lateral', float), ('w_omega', float), ('gamma', float)):
             if arg(name):
                 over['waypoint_file' if name == 'waypoints' else name] = conv(arg(name))

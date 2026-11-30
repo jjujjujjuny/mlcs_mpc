@@ -352,6 +352,7 @@ class Panel(QtWidgets.QWidget):
         mid = QtWidgets.QHBoxLayout()
         left = QtWidgets.QVBoxLayout()
         left.addWidget(self._run_box())
+        left.addWidget(self._trcbf_box())
         left.addWidget(self._map_box())
         left.addStretch(1)
         mid.addLayout(left, 3)
@@ -439,6 +440,50 @@ class Panel(QtWidgets.QWidget):
                                self.b_term, self.b_quiet]):
             g.addWidget(b, 2 + i // 3, i % 3)
         return box
+
+    def _trcbf_box(self):
+        """11-30: HAN 연구원님 TRCBF 노드 (src/trcbf_ros) — 장애물 없이 PP (method none) 부터.
+        lookahead 기본 = 0.5 + 0.33·v_ref (메인 PC 11-30 1943 최적화). 웨이포인트는 trcbf.yaml (o_track)."""
+        box = QtWidgets.QGroupBox('TRCBF / pure pursuit (젯슨, trcbf.yaml 의 웨이포인트)')
+        g = QtWidgets.QGridLayout(box)
+        self.tc_method = nofocus(QtWidgets.QComboBox())
+        self.tc_method.addItems(['none', 'nominal', 'trcbf', 'ball', 'mrcbf'])
+        self.tc_method.setToolTip('none = 장애물 무시, PP 만\nnominal = x̂ 에서 CBF\ntrcbf = 논문 방법\n'
+                                  'ball = TRCBF-ball\nmrcbf = MR-CBF (젯슨에 cvxpy 필요)')
+        self.tc_v = QtWidgets.QDoubleSpinBox()
+        self.tc_v.setRange(0.2, 1.5)
+        self.tc_v.setSingleStep(0.25)
+        self.tc_v.setDecimals(2)
+        self.tc_v.setValue(0.5)
+        self.tc_v.setToolTip('v_ref [m/s]. 상수 속도 PP 의 O자 한계 ≈ 1.5 (메인 PC 시뮬)')
+        self.tc_l = QtWidgets.QDoubleSpinBox()
+        self.tc_l.setRange(0.3, 2.0)
+        self.tc_l.setSingleStep(0.05)
+        self.tc_l.setDecimals(2)
+        self.tc_l.setValue(0.67)
+        self.tc_l.setToolTip('lookahead L_d [m]. v_ref 를 바꾸면 0.5 + 0.33·v_ref 로 다시 맞춘다 (그다음 손으로 바꿔도 된다)')
+        self.tc_v.valueChanged.connect(lambda v: self.tc_l.setValue(round(0.5 + 0.33 * v, 2)))
+        for c, (lab, w) in enumerate([('method', self.tc_method), ('v_ref', self.tc_v), ('lookahead', self.tc_l)]):
+            g.addWidget(QtWidgets.QLabel(lab), 0, 2 * c)
+            g.addWidget(w, 0, 2 * c + 1)
+        self.b_tc_bench = self._btn('TRCBF bench', lambda: self.start_trcbf(True),
+                                    tip='drive.sh trcbf bench:=true — 속도 0, 조향만 (거치대). 처음엔 이것부터')
+        self.b_tc_run = self._btn('TRCBF 주행', lambda: self.start_trcbf(False), RED,
+                                  tip='drive.sh trcbf — 실제 주행. 출발은 조이스틱 B (또는 위 "출발")\n'
+                                      '정지는 START → "정지 (Ctrl+C)". 로그 ~/mlcs_data/trcbf/')
+        g.addWidget(self.b_tc_bench, 1, 0, 1, 3)
+        g.addWidget(self.b_tc_run, 1, 3, 1, 3)
+        return box
+
+    def start_trcbf(self, bench):
+        m, v, l = self.tc_method.currentText(), self.tc_v.value(), self.tc_l.value()
+        if not bench and not self.ask(f'★ 실제로 달립니다 — TRCBF method {m}, v_ref {v:.2f}, lookahead {l:.2f}\n\n'
+                                      '트랙이 비었고, 조이스틱(LB·START)이 손에 있나요?\n출발은 조이스틱 B 또는 "출발".'):
+            return
+        if self.st.get('session') == '1' and self.st.get('mode') != 'ended':
+            return self.warn('이미 실행 중인 것이 있어요. 먼저 정지하세요.')
+        self.remote(['start', 'trcbf_bench' if bench else 'trcbf', m, f'{v:.2f}', f'{l:.2f}'])
+        self.tabs.setCurrentWidget(self.logs['screen'])
 
     def _map_box(self):
         box = QtWidgets.QGroupBox('맵 만들기')
@@ -747,7 +792,8 @@ class Panel(QtWidgets.QWidget):
         session = alive and s.get('session') == '1' and not ended
         mapping = alive and s.get('carto') == '1' and s.get('carto_mode', '').startswith('mapping')
         names = {'bench': 'bench 실행 중 (속도 0)', 'race': '★ 주행 모드 실행 중',
-                 'mapping': '맵핑 중', 'term': '터미널 세션 열림'}
+                 'mapping': '맵핑 중', 'term': '터미널 세션 열림',
+                 'trcbf': '★ TRCBF/PP 주행 중', 'trcbf_bench': 'TRCBF bench (속도 0)'}
         if not alive:
             self.state_lbl.setText('젯슨 연결 안 됨 (SSH)')
         elif session:
@@ -759,16 +805,16 @@ class Panel(QtWidgets.QWidget):
         if alive:
             dots = []
             for k, t in [('bringup', '드라이버'), ('lidar', '라이다'), ('carto', 'Cartographer'),
-                         ('hmpc', 'hmpc'), ('bridge', '브리지'), ('job', '맵 저장·트랙 작업')]:
+                         ('hmpc', 'hmpc'), ('trcbf', 'trcbf'), ('bridge', '브리지'), ('job', '맵 저장·트랙 작업')]:
                 c = GREEN if s.get(k) == '1' else '#999'
                 dots.append(f'<span style="color:{c}">●</span> {t}')
             dots.append(f'&nbsp;&nbsp;부하 {s.get("load", "?")}')
             self.proc_lbl.setText('&nbsp;&nbsp;'.join(dots))
-        for b in (self.b_bench, self.b_race, self.b_mapping):
+        for b in (self.b_bench, self.b_race, self.b_mapping, self.b_tc_bench, self.b_tc_run):
             b.setEnabled(alive and not session)
         self.b_int.setEnabled(session)
         self.b_kill.setEnabled(alive)
-        self.b_go.setEnabled(alive and s.get('hmpc') == '1' and self.ros.ok)
+        self.b_go.setEnabled(alive and (s.get('hmpc') == '1' or s.get('trcbf') == '1') and self.ros.ok)
         self.b_term.setEnabled(alive)
         self.b_savemap.setEnabled(mapping and s.get('job') != '1')
         self.b_maptrack.setEnabled(alive and not mapping and s.get('job') != '1')

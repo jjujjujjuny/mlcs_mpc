@@ -20,7 +20,8 @@
 #     screen              tmux 'race' 화면 마지막 80줄 (그 탭을 볼 때만)
 #     logs                로그 파일들 tail -F (연결 하나로 계속)
 #     set <키> <값>       race.yaml 값 바꾸기 (map track v_max obstacles log loc_odom map_pin vel_source friction steer_plan_frac wall_margin wall_margin_inner steer_gain delay_comp act_delay)
-#     start bench|race|mapping
+#     start bench|race|mapping|manual|pathrec
+#     start trcbf|trcbf_bench <method> <v_ref> <lookahead>   TRCBF / pure pursuit (drive.sh trcbf)
 #     int                 tmux 'race' 에 Ctrl+C (drive.sh 가 정리하며 내린다)
 #     stop                drive.sh stop + tmux 세션 정리 (강제)
 #     savemap <이름>      맵핑 중 맵 저장 (백그라운드)
@@ -60,6 +61,7 @@ status)
         echo "session=0"; echo "mode="
     fi
     flag hmpc   'lib/mlcs_mpc/hmpc_node'
+    flag trcbf  'lib/trcbf_ros/trcbf_node'
     flag carto  '/lib/cartographer_ros/cartographer_node'
     flag bringup '/lib/vesc_driver/vesc_driver_node'
     flag lidar  '/lib/urg_node/'
@@ -181,7 +183,17 @@ start)
         mapping) cmd="./drive.sh mapping" ;;
         manual)  cmd="./drive.sh joy" ;;
         pathrec) cmd="./drive.sh pathrec" ;;
-        *) echo "✗ start bench|race|mapping|manual|pathrec"; exit 1 ;;
+        trcbf|trcbf_bench)
+            # start trcbf[_bench] <method> <v_ref> <lookahead>  (11-30 HAN 연구원님 TRCBF / pure pursuit)
+            tm="${3:-none}"; tv="${4:-0.5}"; tl="${5:-0.67}"
+            [[ "$tm" =~ ^(none|nominal|trcbf|ball|mrcbf)$ ]] || { echo "✗ method: $tm"; exit 1; }
+            [[ "$tv" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v x="$tv" 'BEGIN{exit !(x >= 0.2 && x <= 1.5)}' \
+                || { echo "✗ v_ref (0.2~1.5): $tv"; exit 1; }
+            [[ "$tl" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v x="$tl" 'BEGIN{exit !(x >= 0.3 && x <= 2.0)}' \
+                || { echo "✗ lookahead (0.3~2.0): $tl"; exit 1; }
+            cmd="./drive.sh trcbf method:=$tm v_ref:=$tv lookahead:=$tl tag:=${tm}_v${tv}_L${tl}"
+            [ "$what" = trcbf_bench ] && cmd="$cmd bench:=true" ;;
+        *) echo "✗ start bench|race|mapping|manual|pathrec|trcbf|trcbf_bench"; exit 1 ;;
     esac
     if tmux has-session -t race 2>/dev/null; then
         # 끝나고 화면만 남은 세션(mode=ended)은 치우고 새로 시작한다
@@ -193,7 +205,7 @@ start)
         fi
     fi
     # 주행·맵핑은 젯슨 데스크톱의 무거운 프로그램 (VS Code·크롬·RViz) 을 먼저 닫는다 — CPU 를 주행에 (2026-11-12)
-    if [ "$what" = race ] || [ "$what" = mapping ] || [ "$what" = pathrec ]; then
+    if [ "$what" = race ] || [ "$what" = mapping ] || [ "$what" = pathrec ] || [ "$what" = trcbf ]; then
         "$ROOT/drive.sh" quiet 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tail -2
     fi
     echo "$what" > "$MODE_FILE"
