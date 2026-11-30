@@ -229,6 +229,8 @@ class HmpcNode(Node):
         d('reverse_limit', -0.2)
         d('mass', 3.284)
         d('friction', 0.41)
+        d('corner_alat', 0.0)
+        d('corner_brake', 2.0)
         d('erpm_gain', 4781.5)
         d('vehicle_params', [0.089, 0.1537, 0.01, 0.01, 0.01, 0.2, 0.90064745,
                              0.304115174, 0.50421894, 0.05])
@@ -367,6 +369,7 @@ class HmpcNode(Node):
         self.pending_t = None   # 답을 기다리는 요청 시각
         self.s_pred = None
         self.v_cap = np.full(self.N, self.v_max)
+        self.v_prof = self._corner_profile(float(gp('corner_alat')), float(gp('corner_brake')))
         self.delta = 0.0
         self.cmd_steer = 0.0
         self.trail_stopped = False      # 뒤따름 정지 중 (풀지 않고 세우는 중)
@@ -420,6 +423,25 @@ class HmpcNode(Node):
     # ── 콜백 ─────────────────────────────────────────────────────────
     def _now(self):
         return self.get_clock().now().nanoseconds * 1e-9
+
+    def _corner_profile(self, a_lat, a_brake):
+        """곡률 속도 상한 (s 격자, v). a_lat ≤ 0 이면 None (끔)."""
+        if a_lat <= 0:
+            return None
+        tr = self.track
+        ds = 0.02
+        S = np.arange(0.0, tr.length, ds)
+        k = np.abs(tr.kappa_at(S))
+        # 곡률 잡음 (손 기록 트랙) 에 덜 흔들리게 ±0.15 m 창 최댓값
+        w = int(0.15 / ds)
+        k = np.max([np.roll(k, j) for j in range(-w, w + 1)], axis=0)
+        v = np.minimum(self.v_max, np.sqrt(a_lat / np.maximum(k, 1e-6)))
+        for _ in range(2):      # 닫힌 트랙: 두 바퀴 거꾸로 감속 전파
+            for i in range(len(S) - 1, -1, -1):
+                v[i] = min(v[i], math.sqrt(v[(i + 1) % len(S)] ** 2 + 2 * a_brake * ds))
+        self.get_logger().info(f'곡률 속도 상한: a_lat {a_lat:.1f}, 감속 {a_brake:.1f} m/s² → '
+                               f'최저 {v.min():.2f} m/s, 평균 {v.mean():.2f} m/s')
+        return np.r_[S, tr.length], np.r_[v, v[0]]
 
     def _state_cb(self, m):
         p = m.pose.pose
@@ -714,6 +736,8 @@ class HmpcNode(Node):
                 n_lo = np.full(self.N + 1, -self.track_width)
                 n_hi = -n_lo
             v_cap = self.v_cap
+            if self.v_prof is not None:
+                v_cap = np.minimum(v_cap, np.interp(np.mod(s[1:], self.track.length), *self.v_prof))
             if self.opp is not None:
                 # s_pred[k] 는 지난 풀이 시각 기준이라 지금 기준으로는 한 칸 앞이 맞다 (상대와 시각을 맞춘다)
                 s_now = np.r_[s[1:], 2 * s[-1] - s[-2]] if self.running and self.s_pred is not None else s
