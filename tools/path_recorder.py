@@ -14,6 +14,12 @@ path_recorder.py — 수동 주행 중 조이스틱 버튼으로 경로 기록 �
   src/mlcs_mpc/waypoints/path_<시각>.csv  (# x,y,speed — waypoint_logger·track_from_lap 과 같은 형식)
   한 바퀴 이상 돈 뒤 정지 → `./drive.sh laptrack path_<시각>` 으로 트랙 (한 바퀴 잘라 평활화·벽·HyperMPC 형식).
   /path_rec/status (String) 로 상태를 낸다 — 제어판·RViz 에서 볼 수 있게.
+
+■ 세션 전체 자동 기록 (11-30 추가)
+  X 를 안 눌렀거나 버튼이 안 먹어도 경로가 남도록, 켜는 순간부터 끝날 때까지 전부
+  path_<시각>_all.csv 에 같은 형식으로 적는다 (20 점 미만이면 지운다). 여러 바퀴가 섞여 있으면
+  `./drive.sh laptrack path_<시각>_all --lap 1` 처럼 바퀴를 고른다.
+  눌린 버튼 번호도 로그에 남긴다 (X 가 안 먹을 때 원인 확인용).
 """
 import math
 import os
@@ -50,12 +56,32 @@ class PathRecorder(Node):
         self.pub = self.create_publisher(String, '/path_rec/status', 1)
         self.create_timer(1.0, self._status)
         self.saved = []
+        self.sess = self._open(time.strftime('path_%Y%m%d_%H%M%S_all.csv'))
+        self.sess_n, self.sess_last = 0, None
         self._say(f'경로 기록 준비 — X (버튼 {self.b_start}) 기록 시작, Y (버튼 {self.b_stop}) 정지·저장. '
                   f'간격 {self.min_dist * 100:.0f} cm')
 
     def _say(self, s, warn=False):
         (self.get_logger().warn if warn else self.get_logger().info)(s)
         print(s, flush=True)
+
+    @staticmethod
+    def _open(name):
+        path = os.path.join(OUT_DIR, name)
+        f = open(path, 'w', buffering=1)
+        f.write('# x,y,speed\n')
+        return [path, f]
+
+    def _close_session(self):
+        if self.sess is None:
+            return
+        path, f = self.sess
+        f.close()
+        self.sess = None
+        if self.sess_n < 20:
+            os.remove(path)
+        else:
+            print(f'세션 전체 기록: {os.path.splitext(os.path.basename(path))[0]}.csv — {self.sess_n} 점', flush=True)
 
     def _pressed(self, msg, i):
         now = len(msg.buttons) > i and bool(msg.buttons[i])
@@ -64,11 +90,14 @@ class PathRecorder(Node):
         return now and not was
 
     def _joy(self, msg):
+        down = [i for i, b in enumerate(msg.buttons) if b and not self.prev_btn.get(('raw', i), False)]
+        for i, b in enumerate(msg.buttons):
+            self.prev_btn[('raw', i)] = bool(b)
+        if down:
+            self._say(f'버튼 {down} 눌림')
         if self._pressed(msg, self.b_start):
             if self.rec is None:
-                path = os.path.join(OUT_DIR, time.strftime('path_%Y%m%d_%H%M%S.csv'))
-                f = open(path, 'w', buffering=1)
-                f.write('# x,y,speed\n')
+                path, f = self._open(time.strftime('path_%Y%m%d_%H%M%S.csv'))
                 self.rec = [path, f, 0, 0.0, time.monotonic()]
                 self.last = None
                 self._say(f'● 기록 시작 → {os.path.basename(path)}')
@@ -80,9 +109,16 @@ class PathRecorder(Node):
     def _state(self, m):
         p = m.pose.pose.position
         self.v = m.twist.twist.linear.x
+        x, y = p.x, p.y
+        if self.sess is not None:
+            ls = self.sess_last
+            d = 1e9 if ls is None else math.hypot(x - ls[0], y - ls[1])
+            if d >= self.min_dist and (ls is None or d <= 1.0):
+                self.sess[1].write(f'{x:.4f},{y:.4f},{self.v:.3f}\n')
+                self.sess_n += 1
+                self.sess_last = (x, y)
         if self.rec is None:
             return
-        x, y = p.x, p.y
         if self.last is not None:
             d = math.hypot(x - self.last[0], y - self.last[1])
             if d < self.min_dist:
@@ -123,11 +159,15 @@ def main():
     n = PathRecorder()
     try:
         rclpy.spin(n)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, Exception):
         pass
     finally:
         if n.rec is not None:
-            n._finish()
+            try:
+                n._finish()
+            except Exception:
+                pass
+        n._close_session()
         n.destroy_node()
         rclpy.try_shutdown()
 
