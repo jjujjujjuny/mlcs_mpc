@@ -1116,6 +1116,15 @@ def main():
         open(HOST_FILE).read().strip() if os.path.exists(HOST_FILE) else '192.168.1.7')
     app = QtWidgets.QApplication(sys.argv)
     app.setStyle('Fusion')
+    # 아이콘 (11-30): MLCS_PANEL_ICON 또는 tools/panel/icon_custom.png (내 그림, git 에 안 올려도 됨) 또는 icon.png
+    #   이름은 ./car.sh panel-icon 이 만드는 바로가기 (mlcs-panel.desktop) 와 맞춘다 — 작업 표시줄이 같은 아이콘을 쓴다
+    app.setApplicationName('mlcs-panel')
+    app.setDesktopFileName('mlcs-panel')
+    here = os.path.dirname(os.path.abspath(__file__))
+    for ic in (os.environ.get('MLCS_PANEL_ICON', ''), os.path.join(here, 'icon_custom.png'), os.path.join(here, 'icon.png')):
+        if ic and os.path.isfile(ic):
+            app.setWindowIcon(QtGui.QIcon(ic))
+            break
     signal.signal(signal.SIGINT, lambda *_: app.quit())
     QtCore.QTimer(app, interval=300, timeout=lambda: None).start()   # Ctrl+C 가 먹게
     w = Panel(host)

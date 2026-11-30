@@ -15,3 +15,4 @@ logs/
 .vscode/
 .idea/
 *.swp
+tools/panel/icon_custom.png

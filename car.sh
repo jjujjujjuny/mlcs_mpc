@@ -11,6 +11,7 @@
 #     ./car.sh clock            노트북·젯슨 시계 차이 (인터넷 없으면 NTP 가 안 맞춘다)
 #
 #     ./car.sh panel            ★ 제어판 (상태·실행·정지·설정·맵 저장·로그를 한 창에서)
+#     ./car.sh panel-icon [그림.png]  제어판 바로가기 (앱 목록·바탕화면) + 아이콘 바꾸기
 #
 #     ./car.sh bench            젯슨에서 race.sh 를 bench 로 (속도 0, race.yaml 안 고침)
 #     ./car.sh race             젯슨에서 race.sh 실제 주행 (한 번 더 묻는다)
@@ -187,6 +188,42 @@ panel)
     python3 -c 'import PyQt5' 2>/dev/null || { err "PyQt5 가 없습니다: sudo apt install -y python3-pyqt5"; exit 1; }
     unsnap
     exec python3 "$PD/car_panel.py" "$HOST"
+    ;;
+panel-icon)
+    # ./car.sh panel-icon [그림.png]   제어판 바로가기 (앱 목록·바탕화면) + 아이콘. 그림을 주면 그걸로 바꾼다
+    #   그림은 tools/panel/icon_custom.png 로 복사된다 (정사각형 PNG 256 px 정도 권장, git 에 안 올라감)
+    PD="$HERE/tools/panel"
+    if [ -n "${2:-}" ]; then
+        [ -f "$2" ] || { err "그림 파일이 없습니다: $2"; exit 1; }
+        cp "$2" "$PD/icon_custom.png"
+        log "아이콘 → $PD/icon_custom.png"
+    fi
+    ICON="$PD/icon.png"; [ -f "$PD/icon_custom.png" ] && ICON="$PD/icon_custom.png"
+    APPS="$HOME/.local/share/applications"
+    mkdir -p "$APPS"
+    cat > "$APPS/mlcs-panel.desktop" <<DESK
+[Desktop Entry]
+Type=Application
+Name=MLCS 제어판
+Comment=젯슨 차 제어판 (./car.sh panel)
+Exec=bash -lc 'cd "$HERE" && ./car.sh panel'
+Icon=$ICON
+Terminal=false
+Categories=Utility;
+StartupWMClass=mlcs-panel
+DESK
+    chmod +x "$APPS/mlcs-panel.desktop"
+    DESK_DIR="$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")"
+    ON_DESK=""
+    if [ -d "$DESK_DIR" ]; then
+        ON_DESK=" · 바탕화면"
+        cp "$APPS/mlcs-panel.desktop" "$DESK_DIR/"
+        chmod +x "$DESK_DIR/mlcs-panel.desktop"
+        gio set "$DESK_DIR/mlcs-panel.desktop" metadata::trusted true 2>/dev/null || true
+    fi
+    update-desktop-database "$APPS" 2>/dev/null || true
+    log "바로가기 만듦: 앱 목록 'MLCS 제어판'$ON_DESK. 아이콘: $ICON"
+    log "  (바탕화면 아이콘이 안 열리면 우클릭 → '실행 허용')"
     ;;
 check)
     [ -n "${ROS_DISTRO:-}" ] || { set +u; source /opt/ros/humble/setup.bash; set -u; }
