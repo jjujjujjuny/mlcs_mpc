@@ -21,7 +21,7 @@
 #     logs                로그 파일들 tail -F (연결 하나로 계속)
 #     set <키> <값>       race.yaml 값 바꾸기 (map track v_max obstacles log loc_odom map_pin vel_source friction steer_plan_frac wall_margin wall_margin_inner steer_gain delay_comp act_delay)
 #     start bench|race|mapping|manual|pathrec
-#     start trcbf|trcbf_bench <method> <v_ref> <lookahead>   TRCBF / pure pursuit (drive.sh trcbf)
+#     start trcbf|trcbf_bench <method> <v_ref> <lookahead> [시나리오]   TRCBF / pure pursuit (drive.sh trcbf)
 #     int                 tmux 'race' 에 Ctrl+C (drive.sh 가 정리하며 내린다)
 #     stop                drive.sh stop + tmux 세션 정리 (강제)
 #     savemap <이름>      맵핑 중 맵 저장 (백그라운드)
@@ -185,13 +185,16 @@ start)
         pathrec) cmd="./drive.sh pathrec" ;;
         trcbf|trcbf_bench)
             # start trcbf[_bench] <method> <v_ref> <lookahead>  (11-30 HAN 연구원님 TRCBF / pure pursuit)
-            tm="${3:-none}"; tv="${4:-0.5}"; tl="${5:-0.67}"
+            tm="${3:-none}"; tv="${4:-0.5}"; tl="${5:-0.67}"; ts="${6:-}"
+            [[ "$ts" =~ ^[a-z0-9_]*$ ]] || { echo "✗ scenario: $ts"; exit 1; }
+            [ -z "$ts" ] || [ -f "$ROOT/src/trcbf_ros/config/scenario_$ts.yaml" ] || { echo "✗ 시나리오 파일 없음: scenario_$ts.yaml"; exit 1; }
             [[ "$tm" =~ ^(none|nominal|trcbf|ball|mrcbf)$ ]] || { echo "✗ method: $tm"; exit 1; }
             [[ "$tv" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v x="$tv" 'BEGIN{exit !(x >= 0.2 && x <= 1.5)}' \
                 || { echo "✗ v_ref (0.2~1.5): $tv"; exit 1; }
             [[ "$tl" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v x="$tl" 'BEGIN{exit !(x >= 0.3 && x <= 2.0)}' \
                 || { echo "✗ lookahead (0.3~2.0): $tl"; exit 1; }
-            cmd="./drive.sh trcbf method:=$tm v_ref:=$tv lookahead:=$tl tag:=${tm}_v${tv}_L${tl}"
+            cmd="./drive.sh trcbf method:=$tm v_ref:=$tv lookahead:=$tl tag:=${ts:+${ts}_}${tm}_v${tv}_L${tl}"
+            [ -n "$ts" ] && cmd="$cmd scenario:=$ts"
             [ "$what" = trcbf_bench ] && cmd="$cmd bench:=true" ;;
         *) echo "✗ start bench|race|mapping|manual|pathrec|trcbf|trcbf_bench"; exit 1 ;;
     esac

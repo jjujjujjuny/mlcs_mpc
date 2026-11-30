@@ -69,6 +69,8 @@ def generate_launch_description():
         DeclareLaunchArgument('k_alpha', default_value=''),
         DeclareLaunchArgument('v_ref', default_value=''),
         DeclareLaunchArgument('lookahead', default_value='', description='pure pursuit L_d [m] (11-30 젯슨 제어판)'),
+        DeclareLaunchArgument('scenario', default_value='',
+                              description='config/scenario_<이름>.yaml 을 trcbf.yaml 위에 (예: obs1 = O자 직선 경로 위 장애물 1개)'),
         DeclareLaunchArgument('waypoints', default_value='', description='웨이포인트 CSV'),
         DeclareLaunchArgument('max_time', default_value='', description='run 길이 [s]'),
         DeclareLaunchArgument('tag', default_value=''),
@@ -138,8 +140,14 @@ def generate_launch_description():
         safety = Node(package='mlcs_mpc', executable='safety_node', name='safety_node',
                       output='screen', parameters=[safety_cfg, track_cfg],
                       condition=IfCondition(LaunchConfiguration('safety')))
+        scen = []
+        if arg('scenario'):
+            sp = os.path.join(pkg, 'config', f"scenario_{arg('scenario')}.yaml")
+            if not os.path.isfile(sp):
+                raise RuntimeError(f'시나리오 파일이 없다: {sp} (config/scenario_<이름>.yaml, 새로 만들었으면 colcon build)')
+            scen = [sp]
         trcbf = Node(package='trcbf_ros', executable='trcbf_node', name='trcbf_node',
-                     output='screen', parameters=[trcbf_cfg, over])
+                     output='screen', parameters=[trcbf_cfg] + scen + [over])
         viz = Node(package='mlcs_mpc', executable='track_viz', name='track_viz', output='screen',
                    parameters=[safety_cfg, track_cfg,
                                {'waypoint_file': ParameterValue(str(waypoint), value_type=str)}],

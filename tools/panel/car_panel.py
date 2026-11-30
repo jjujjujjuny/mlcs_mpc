@@ -466,23 +466,30 @@ class Panel(QtWidgets.QWidget):
         for c, (lab, w) in enumerate([('method', self.tc_method), ('v_ref', self.tc_v), ('lookahead', self.tc_l)]):
             g.addWidget(QtWidgets.QLabel(lab), 0, 2 * c)
             g.addWidget(w, 0, 2 * c + 1)
+        self.tc_scen = nofocus(QtWidgets.QComboBox())
+        self.tc_scen.addItem('기본 (장애물 3개, 1108_5 기준 배치)', '')
+        self.tc_scen.addItem('obs1 — 직선 경로 위 장애물 1개', 'obs1')
+        self.tc_scen.setToolTip('src/trcbf_ros/config/scenario_<이름>.yaml 을 trcbf.yaml 위에 덮어쓴다\n'
+                                'method none 이면 장애물은 RViz 에만 보이고 피하지 않는다')
+        g.addWidget(QtWidgets.QLabel('장애물'), 1, 0)
+        g.addWidget(self.tc_scen, 1, 1, 1, 5)
         self.b_tc_bench = self._btn('TRCBF bench', lambda: self.start_trcbf(True),
                                     tip='drive.sh trcbf bench:=true — 속도 0, 조향만 (거치대). 처음엔 이것부터')
         self.b_tc_run = self._btn('TRCBF 주행', lambda: self.start_trcbf(False), RED,
                                   tip='drive.sh trcbf — 실제 주행. 출발은 조이스틱 B (또는 위 "출발")\n'
                                       '정지는 START → "정지 (Ctrl+C)". 로그 ~/mlcs_data/trcbf/')
-        g.addWidget(self.b_tc_bench, 1, 0, 1, 3)
-        g.addWidget(self.b_tc_run, 1, 3, 1, 3)
+        g.addWidget(self.b_tc_bench, 2, 0, 1, 3)
+        g.addWidget(self.b_tc_run, 2, 3, 1, 3)
         return box
 
     def start_trcbf(self, bench):
-        m, v, l = self.tc_method.currentText(), self.tc_v.value(), self.tc_l.value()
-        if not bench and not self.ask(f'★ 실제로 달립니다 — TRCBF method {m}, v_ref {v:.2f}, lookahead {l:.2f}\n\n'
+        m, v, l, sc = self.tc_method.currentText(), self.tc_v.value(), self.tc_l.value(), self.tc_scen.currentData()
+        if not bench and not self.ask(f'★ 실제로 달립니다 — TRCBF method {m}, v_ref {v:.2f}, lookahead {l:.2f}, 장애물 {sc or "기본"}\n\n'
                                       '트랙이 비었고, 조이스틱(LB·START)이 손에 있나요?\n출발은 조이스틱 B 또는 "출발".'):
             return
         if self.st.get('session') == '1' and self.st.get('mode') != 'ended':
             return self.warn('이미 실행 중인 것이 있어요. 먼저 정지하세요.')
-        self.remote(['start', 'trcbf_bench' if bench else 'trcbf', m, f'{v:.2f}', f'{l:.2f}'])
+        self.remote(['start', 'trcbf_bench' if bench else 'trcbf', m, f'{v:.2f}', f'{l:.2f}'] + ([sc] if sc else []))
         self.tabs.setCurrentWidget(self.logs['screen'])
 
     def _map_box(self):
