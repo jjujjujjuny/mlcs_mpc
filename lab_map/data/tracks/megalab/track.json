@@ -1,6 +1,6 @@
 {
   "name": "megalab",
-  "created": "2026-11-30T16:52:15",
+  "created": "2026-11-30T17:12:48",
   "source": "tools/track_from_lap.py (수동 주행 기록 src/mlcs_mpc/waypoints/megalab_smooth.csv 의 1번째 바퀴)",
   "coordinate_frame": {
     "name": "mocap_world",
@@ -11,7 +11,7 @@
   "generation": {
     "clicked_points": [],
     "spline": "scipy.interpolate.splprep(k=3, per=1) — 근사 평활",
-    "smooth_dev_m": 0.01,
+    "smooth_dev_m": 0.18,
     "spacing_m": 0.05,
     "half_width_m": 0.25,
     "width_right_m": [
@@ -31,33 +31,33 @@
   },
   "geometry": {
     "closed": true,
-    "path_length_m": 16.803285102532808,
-    "num_points": 337,
-    "max_abs_kappa": 1.7870972692162457,
-    "min_radius_m": 0.5595666320046265,
-    "infeasible_fraction": 0.005934718100890208,
-    "infeasible_points": 2,
-    "infeasible_longest_run_m": 0.1,
+    "path_length_m": 13.36743416851163,
+    "num_points": 268,
+    "max_abs_kappa": 1.6260962260187068,
+    "min_radius_m": 0.6149697564014246,
+    "infeasible_fraction": 0.0,
+    "infeasible_points": 0,
+    "infeasible_longest_run_m": 0.0,
     "max_bad_run_m": 0.15,
     "wall_fold_points": 0,
     "wall_fold_longest_run_m": 0.0,
-    "winding_number": 0.9988582538211453,
-    "enclosed_area_m2": 12.584132639040206,
+    "winding_number": 1.0026544661208099,
+    "enclosed_area_m2": 12.301567438566025,
     "track_width_m": 0.5,
-    "wall_to_boundary_clearance_m": 0.14918344462256156,
+    "wall_to_boundary_clearance_m": 0.25371331775697514,
     "inside_lab_boundary": true
   },
   "hypermpc_preprocessed": {
     "note": "저자 track_preprocesor.TrackReader 로 낸 값. prep_<이름>.csv 는 ./drive.sh preptrack 으로 만든다",
-    "rmse_m": 0.017255075789223372,
-    "num_points": 83,
-    "spacing_m": 0.20188622043054583,
-    "path_length_m": 16.756556295735304,
-    "min_radius_m": 0.6544016964145966,
+    "rmse_m": 0.019340928880839887,
+    "num_points": 66,
+    "spacing_m": 0.20189497410173965,
+    "path_length_m": 13.325068290714817,
+    "min_radius_m": 0.7056100859151595,
     "infeasible_fraction": 0.0,
     "track_width_corrected_m": [
-      0.4321335360548423,
-      0.4915215487863488
+      0.4245121299867421,
+      0.4868802755021413
     ]
   }
 }
