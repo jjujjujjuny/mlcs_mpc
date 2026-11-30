@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-smooth_lap_fourier.py — 손으로 몬 경로 기록 한 바퀴를 푸리에 저역 통과로 다듬는다 (11-30, lab1130).
+smooth_lap_fourier.py — 손으로 몬 경로 기록 한 바퀴를 푸리에 저역 통과로 다듬는다 (11-30, megalab).
 
   python3 tools/smooth_lap_fourier.py <path_..._all.csv>                K 별 R_min·원본 편차 표
   python3 tools/smooth_lap_fourier.py <path_..._all.csv> 10 <out.csv>  K=10 으로 저장

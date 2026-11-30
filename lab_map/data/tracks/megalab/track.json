@@ -1,7 +1,7 @@
 {
-  "name": "lab1130",
-  "created": "2026-11-30T16:50:22",
-  "source": "tools/track_from_lap.py (수동 주행 기록 src/mlcs_mpc/waypoints/lab1130_smooth.csv 의 1번째 바퀴)",
+  "name": "megalab",
+  "created": "2026-11-30T16:52:15",
+  "source": "tools/track_from_lap.py (수동 주행 기록 src/mlcs_mpc/waypoints/megalab_smooth.csv 의 1번째 바퀴)",
   "coordinate_frame": {
     "name": "mocap_world",
     "unit": "meter",
