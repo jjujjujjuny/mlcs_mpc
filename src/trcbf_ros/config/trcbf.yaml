@@ -56,8 +56,8 @@
     q_theta: 0.005              # [rad²/s]
 
     # ── nominal controller (pure pursuit) ───────────────────────────
-    waypoint_file: '1108_5_track_mocap.csv'   # 파일명만 주면 mlcs_mpc 의 waypoints/ 에서 찾는다
-    lookahead: 0.6              # L_d [m]
+    waypoint_file: 'o_track.csv'   # ★ 11-30: O자 (파일 순서 = 시계 방향, 메인 PC PP 시뮬과 같음). 원래 '1108_5_track_mocap.csv'
+    lookahead: 0.67             # L_d [m]. ★ 메인 PC 11-30 1943: lookahead = 0.5 + 0.33·v_ref (v 0.5 → 0.67, 1.0 → 0.83, 1.5 → 1.0). 원래 0.6
     v_ref: 0.5                  # [m/s]. 구동기 지연 (바퀴 0.4 s) 때문에 낮게 시작
 
     # ── 노드 ────────────────────────────────────────────────────────

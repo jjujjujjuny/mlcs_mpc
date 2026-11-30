@@ -1003,6 +1003,20 @@ rally)
     joy_session "${1:-rally}"
     ;;
 
+trcbf)
+    # ./drive.sh trcbf [launch 인자...]   HAN 연구원님 TRCBF 노드 (src/trcbf_ros). natnet·브링업까지 띄운다.
+    #   예) ./drive.sh trcbf bench:=true            거치대 (속도 0, 조향만)
+    #       ./drive.sh trcbf method:=none v_ref:=0.5 tag:=pp050   장애물 없이 pure pursuit
+    #   mocap_bridge·조이스틱·wheel_odom 은 trcbf.launch.py 가 띄운다. 출발: 조이스틱 B 또는 ./drive.sh go
+    #   lookahead·웨이포인트는 src/trcbf_ros/config/trcbf.yaml. 로그 ~/mlcs_data/trcbf/
+    load_ros; require_ws_pkg trcbf_ros
+    arm_cleanup
+    start_natnet
+    start_bringup
+    log "TRCBF: ros2 launch trcbf_ros trcbf.launch.py $*"
+    ros2 launch trcbf_ros trcbf.launch.py "$@"
+    ;;
+
 bench)
     load_ros; require_ws_pkg mlcs_mpc
     arm_cleanup
