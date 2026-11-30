@@ -270,7 +270,13 @@ class TrcbfNode(Node):
             self.get_logger().info('▶ 조종권 반환 — 새 run 시작 요청')
 
     def _go_cb(self, m):
+        # ★ 11-30 젯슨: 조이스틱 B 는 mlcs_mpc hmpc_node 처럼 /mpc/enabled=true 도 겸한다. 예전엔 enabled 가
+        #   false 면 B 를 버려서, 제어판·조이스틱만으로는 출발할 수 없었다 (./drive.sh go 가 따로 필요).
+        #   고장 래치는 여기서 풀지 않는다 (README: /mpc/enabled false→true 로만).
         if m.data:
+            if not self.enabled:
+                self.get_logger().info('B — 출발 (/mpc/enabled=true 와 같게)')
+            self.enabled = True
             self.arm_request = True
 
     # ── 주기 ─────────────────────────────────────────────────────────

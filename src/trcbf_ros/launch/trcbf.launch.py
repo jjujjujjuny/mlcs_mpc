@@ -149,7 +149,7 @@ def generate_launch_description():
                     condition=IfCondition(LaunchConfiguration('rviz')))
         joystick = IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(mlcs, 'launch', 'joystick.launch.py')),
-            launch_arguments={'joy': 'true'}.items(),
+            launch_arguments={'joy': 'true', 'start_auto': 'true'}.items(),   # 11-30: race.sh 처럼 자율로 시작 → B 하나로 출발
             condition=IfCondition(LaunchConfiguration('joystick')))
         nodes = [mocap, safety, trcbf, viz, rviz, joystick]
         if mocap_here and truthy(arg('wheel_odom')):
