@@ -464,7 +464,7 @@ class Panel(QtWidgets.QWidget):
         self.cb_track = nofocus(QtWidgets.QComboBox())
         self.cb_map.currentTextChanged.connect(self.map_changed)
         self.sp_vmax = QtWidgets.QDoubleSpinBox()
-        self.sp_vmax.setRange(0.3, 4.8)
+        self.sp_vmax.setRange(0.3, 6.0)   # 11-30: vesc.yaml speed_max 28500 → 5.96 m/s (race.sh 가 그 위는 막는다)
         self.sp_vmax.setSingleStep(0.1)
         self.sp_vmax.setDecimals(1)
         self.cb_obs = nofocus(QtWidgets.QComboBox())

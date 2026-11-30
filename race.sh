@@ -33,9 +33,9 @@ for k, v in h.items():
         h[k] = float(v)          # 1 이라고 써도 ROS 가 float 로 받게
 v_max = float(h.get('v_max', known['v_max']))
 # 상한은 차가 실제로 낼 수 있는 속도: vesc_driver 가 speed_max (ERPM) 에서 자른다.
-# 젯슨의 vesc.yaml 을 읽고, 없으면 (메인 PC) 패치 값 23250 / 4781.5 = 4.86 m/s.
+# 젯슨의 vesc.yaml 을 읽고, 없으면 (메인 PC) 패치 값 28500 / 4781.5 = 5.96 m/s (11-30, 전엔 23250 = 4.86).
 vy_path = os.path.expanduser('~/f1tenth_ws/src/f1tenth_system/f1tenth_stack/config/vesc.yaml')
-erpm_max, gain = 23250.0, 4781.5
+erpm_max, gain = 28500.0, 4781.5
 try:
     vp = next(iter(yaml.safe_load(open(vy_path)).values()))['ros__parameters']
     erpm_max, gain = float(vp['speed_max']), float(vp['speed_to_erpm_gain'])

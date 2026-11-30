@@ -1,0 +1,13 @@
+--- a/f1tenth_stack/config/vesc.yaml
++++ b/f1tenth_stack/config/vesc.yaml
+@@ -53,8 +53,8 @@
+     current_max: 100.0
+     brake_min: -20000.0
+     brake_max: 200000.0
+-    speed_min: -23250.0
+-    speed_max: 23250.0
++    speed_min: -28500.0     # 11-30: 23250 (4.86 m/s) → 28500 (5.96 m/s). VESC 펌웨어 l_max_erpm 30000 (6.27 m/s) 안쪽
++    speed_max: 28500.0      # 11-30: 4.86 → 5.96 m/s (mlcs_mpc patches/f1tenth_system-speed-max.patch)
+     position_min: 0.0
+     position_max: 0.0
+     # ✅ 기계 한계 실측 (2026-09-30) — ./drive.sh servo (거치대)
