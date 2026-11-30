@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""
+trcbf.launch.py — TRCBF 실차 실험 (mocap 정답 + 주입 noise).
+
+  ros2 launch trcbf_ros trcbf.launch.py [method:=trcbf|nominal|none|ball|mrcbf] [margin:=false]
+                                        [noise:=iso|aniso] [seed:=0] [tag:=S1] [max_time:=60] [bench:=true]
+
+  띄우는 것: mlcs_mpc mocap_bridge (mocap.yaml 그대로) + wheel_odom (drive.sh 처럼, 이미 떠 있으면
+  건너뛴다 — mocap.yaml vel_source sensor 의 자이로 r), trcbf_node, 조이스틱 (mlcs_mpc
+  joystick.launch.py: joy_node + joystick_teleop — 패치된 브링업에는 joy 노드가 없다),
+  (선택) safety_node, track_viz, rviz. VESC 브링업과 natnet_ros2 는 따로 띄운다.
+
+  /mpc/state 기준점: mocap.yaml 의 ref_point (11-26 부터 front = 앞축 중심) 를 trcbf_node 의
+  state_ref 로 넘긴다 (race.sh 가 hmpc 에 하는 것과 같다). 노드는 받자마자 뒤축으로 바꾼다.
+  - mocap:=true (기본): state_ref 인자가 mocap.yaml 과 다르면 띄우지 않는다.
+  - mocap:=false (/mpc/state 를 다른 곳에서 낸다): state_ref:=front|rear 를 꼭 줘야 한다.
+  - 기준점이 front 인데 mocap.yaml 과 trcbf.yaml 의 wheelbase 가 다르면 띄우지 않는다.
+
+★ 기본은 정지 상태다. 출발: ./drive.sh go (/mpc/enabled=true) 뒤, 조이스틱이 수동 모드면 LB.
+  정지: ./drive.sh halt 또는 조이스틱 START, 그다음 Ctrl+C. 킬스위치는 항상 손에.
+  ./drive.sh stop 은 이 노드를 죽이지 않는다.
+"""
+
+import os
+import subprocess
+
+import yaml
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.conditions import IfCondition
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
+
+# mlcs_mpc 의 hmpc.yaml 에서 가져오는 값 (조향 맵·서보 한계를 한 곳에서 관리)
+FROM_HMPC = ('steer_map_cmd', 'steer_map_act', 'max_steer', 'max_steer_rate')
+WHEELBASE_TOL = 1e-6        # mocap.yaml 과 trcbf.yaml 의 wheelbase 가 같아야 한다 [m]
+# 문자열 파라미터: launch_ros 는 dict 의 문자열을 YAML 로 읽어서 tag:=2026 이 int, 1108_5 가 11085 가
+# 된다 (노드 파라미터 타입 오류). 문자열로 고정한다.
+STR_PARAMS = ('method', 'noise', 'waypoint_file', 'tag', 'state_ref')
+
+
+def _ros_params(path):
+    with open(path) as f:
+        return yaml.safe_load(f)['/**']['ros__parameters']
+
+
+def generate_launch_description():
+    mlcs = get_package_share_directory('mlcs_mpc')
+    pkg = get_package_share_directory('trcbf_ros')
+    trcbf_cfg = os.path.join(pkg, 'config', 'trcbf.yaml')
+    mocap_cfg = os.path.join(mlcs, 'config', 'mocap.yaml')
+    safety_cfg = os.path.join(mlcs, 'config', 'safety.yaml')
+    track_cfg = os.path.join(mlcs, 'config', 'track.yaml')
+    hmpc_cfg = os.path.join(mlcs, 'config', 'hmpc.yaml')
+
+    # 빈 문자열 = trcbf.yaml 값을 따른다 (stanley.launch.py 와 같은 규칙)
+    args = [
+        DeclareLaunchArgument('method', default_value='',
+                              description='none | nominal | trcbf | ball | mrcbf (mrcbf: pip install cvxpy clarabel)'),
+        DeclareLaunchArgument('w_omega', default_value='', description='steering cost weight'),
+        DeclareLaunchArgument('reverse', default_value='', description='true: 후진 허용'),
+        DeclareLaunchArgument('gamma', default_value='', description='confidence level (0.99 → η 11.34)'),
+        DeclareLaunchArgument('margin', default_value='', description='true: Corollary 2 의 c(t)'),
+        DeclareLaunchArgument('noise', default_value='', description='iso | aniso'),
+        DeclareLaunchArgument('seed', default_value='', description='noise seed (run k 는 seed+k)'),
+        DeclareLaunchArgument('k_alpha', default_value=''),
+        DeclareLaunchArgument('v_ref', default_value=''),
+        DeclareLaunchArgument('waypoints', default_value='', description='웨이포인트 CSV'),
+        DeclareLaunchArgument('max_time', default_value='', description='run 길이 [s]'),
+        DeclareLaunchArgument('tag', default_value=''),
+        DeclareLaunchArgument('state_ref', default_value='',
+                              description='/mpc/state 기준점 rear | front. mocap:=true 면 비울 것 '
+                                          '(mocap.yaml ref_point), mocap:=false 면 필수'),
+        DeclareLaunchArgument('obs_lateral', default_value='',
+                              description='장애물 |d| [m]: 0 경로 위 ~ 0.5 옆'),
+        DeclareLaunchArgument('bench', default_value='', description='true: 속도 0, 조향만 (비우면 yaml)'),
+        DeclareLaunchArgument('joystick', default_value='true',
+                              description='mlcs_mpc joystick.launch.py (START 비상정지, LB 수동/자율)'),
+        DeclareLaunchArgument('mocap', default_value='true', description='mocap_bridge 를 여기서 띄운다'),
+        DeclareLaunchArgument('wheel_odom', default_value='true',
+                              description='mocap:=true 일 때 mlcs_mpc wheel_odom 도 (이미 떠 있으면 건너뜀)'),
+        DeclareLaunchArgument('safety', default_value='false',
+                              description='mlcs_mpc safety_node (경계 감시, 래치 정지)'),
+        DeclareLaunchArgument('viz', default_value='true', description='mlcs_mpc track_viz'),
+        DeclareLaunchArgument('rviz', default_value='false'),
+    ]
+
+    def _nodes(context, *_a, **_k):
+        def arg(name):
+            return LaunchConfiguration(name).perform(context).strip()
+
+        def truthy(s):
+            return s.lower() in ('1', 'true', 'yes')
+
+        hmpc = _ros_params(hmpc_cfg)
+        over = {k: hmpc[k] for k in FROM_HMPC if k in hmpc}
+        mocap_here = truthy(arg('mocap'))
+        mocap_p = _ros_params(mocap_cfg)
+        ref_yaml, ref_arg = str(mocap_p.get('ref_point', 'rear')), arg('state_ref')
+        if mocap_here:
+            if ref_arg and ref_arg != ref_yaml:
+                raise RuntimeError(f'state_ref:={ref_arg} 이지만 여기서 띄우는 mocap_bridge 는 mocap.yaml '
+                                   f'ref_point {ref_yaml} 로 보낸다 — 인자를 빼거나 mocap.yaml 을 고칠 것')
+            over['state_ref'] = ref_yaml
+        else:
+            if not ref_arg:
+                raise RuntimeError('mocap:=false — /mpc/state 를 내는 노드의 기준점을 state_ref:=front|rear 로 '
+                                   f'줄 것 (mocap.yaml 을 쓰는 mocap_bridge 면 {ref_yaml})')
+            over['state_ref'] = ref_arg
+        wb_mocap = float(mocap_p.get('wheelbase', 0.33))
+        wb_trcbf = float(_ros_params(trcbf_cfg)['wheelbase'])
+        if over['state_ref'] == 'front' and abs(wb_mocap - wb_trcbf) > WHEELBASE_TOL:
+            raise RuntimeError(f'wheelbase 불일치: mocap.yaml {wb_mocap} vs trcbf.yaml {wb_trcbf} '
+                               '— 앞축→뒤축 변환 거리가 달라진다. 한쪽을 고칠 것')
+        if arg('bench'):
+            over['bench'] = truthy(arg('bench'))
+        for name, conv in (('method', str), ('noise', str), ('waypoints', str), ('tag', str),
+                           ('seed', int), ('k_alpha', float), ('v_ref', float), ('max_time', float),
+                           ('obs_lateral', float), ('w_omega', float), ('gamma', float)):
+            if arg(name):
+                over['waypoint_file' if name == 'waypoints' else name] = conv(arg(name))
+        if arg('margin'):
+            over['margin'] = truthy(arg('margin'))
+        if arg('reverse'):
+            over['reverse'] = truthy(arg('reverse'))
+        waypoint = over.get('waypoint_file', _ros_params(trcbf_cfg)['waypoint_file'])
+        for k in STR_PARAMS:
+            if k in over:
+                over[k] = ParameterValue(str(over[k]), value_type=str)
+
+        mocap = Node(package='mlcs_mpc', executable='mocap_bridge', name='mocap_bridge',
+                     output='screen', parameters=[mocap_cfg],
+                     condition=IfCondition(LaunchConfiguration('mocap')))
+        safety = Node(package='mlcs_mpc', executable='safety_node', name='safety_node',
+                      output='screen', parameters=[safety_cfg, track_cfg],
+                      condition=IfCondition(LaunchConfiguration('safety')))
+        trcbf = Node(package='trcbf_ros', executable='trcbf_node', name='trcbf_node',
+                     output='screen', parameters=[trcbf_cfg, over])
+        viz = Node(package='mlcs_mpc', executable='track_viz', name='track_viz', output='screen',
+                   parameters=[safety_cfg, track_cfg,
+                               {'waypoint_file': ParameterValue(str(waypoint), value_type=str)}],
+                   condition=IfCondition(LaunchConfiguration('viz')))
+        rviz = Node(package='rviz2', executable='rviz2', name='rviz2',
+                    arguments=['-d', os.path.join(mlcs, 'launch', 'track.rviz')],
+                    condition=IfCondition(LaunchConfiguration('rviz')))
+        joystick = IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(os.path.join(mlcs, 'launch', 'joystick.launch.py')),
+            launch_arguments={'joy': 'true'}.items(),
+            condition=IfCondition(LaunchConfiguration('joystick')))
+        nodes = [mocap, safety, trcbf, viz, rviz, joystick]
+        if mocap_here and truthy(arg('wheel_odom')):
+            running = subprocess.run(['pgrep', '-f', '/lib/mlcs_mpc/wheel_odom'],
+                                     capture_output=True, check=False).returncode == 0
+            if not running:     # drive.sh 와 같은 확인 — 두 개 뜨면 /odometry/filtered 가 겹친다
+                nodes.append(Node(package='mlcs_mpc', executable='wheel_odom', name='wheel_odom',
+                                  output='screen'))
+        return nodes
+
+    return LaunchDescription(args + [OpaqueFunction(function=_nodes)])

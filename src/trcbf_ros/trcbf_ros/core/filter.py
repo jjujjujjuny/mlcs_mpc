@@ -1,0 +1,252 @@
+"""Safety filters on (xhat, P): one row per obstacle plus the input set (paper eq:trcbf_qp).
+
+Obstacle j (center c_j, radius rho_j = r_j + r_car):  h_j(x) = ||p - c_j||^2 - rho_j^2, so with
+x = xhat + e:  h_j = h0 + q^T e + 1/2 e^T H e,  q = (2(phat - c_j), 0),  H = diag(2, 2, 0)  (PSD, so
+the TRS is in the regular or interior case; a flat direction along theta is handled by trs.py).
+
+TRCBF row for the certificate on (xhat, c P) (Theorem 1 with Corollary 2's margin):
+
+    x* = xhat + e*,  grad = nabla h(x*) = (2(p* - c_j), 0),  P_c = c P,  w = P_c^{-1} e*
+    P_c_dot = c_dot P + c (Q + sum_i u_i (D_i P + P D_i^T))
+    a_i = grad^T g_i(xhat) - lam* w^T [c (D_i P + P D_i^T)] w
+    b   = lam* w^T [c_dot P + c Q] w - k_alpha B,      row:  a^T u >= b
+    (a^T u - b - k_alpha B is the derivative of B(xhat, c P) along the observer; test_core checks it.)
+
+Methods:
+  'none'     only the input set (u_des clipped to U)
+  'nominal'  CBF at the estimate: a = R_d(thetahat)^T 2(phat - c_j), b = -k_alpha h_j(xhat)
+  'trcbf'    the row above (margin on or off is decided by the caller through c, c_dot)
+  'ball'     TRCBF-ball baseline: the TRCBF row with P replaced by the ball lam_1 I, lam_1 the largest
+             eigenvalue of the position block P_pp (a heading variance [rad^2] never becomes a
+             radius [m^2]). The row is dB/dt of the ball value with d lam_1/dt = v_1^T P_dot v_1
+             (v_1 the top eigenvector of P_pp, zero heading component). No margin (c = 1).
+  'mrcbf'    MR-CBF baseline: one second-order cone per obstacle (core/mrcbf.py, needs cvxpy and
+             Clarabel). No margin.
+
+Cost: (v - v_des)^2 + w_omega (omega - omega_des)^2 (steering cost weight w_omega; 1 = plain
+projection). The QP methods solve it exactly with qp.project after scaling the omega axis by
+sqrt(w_omega).
+
+Input set U: the forward cone
+    v_min <= v <= v_max,   v tan(delta_lo) / L <= omega <= v tan(delta_hi) / L   (v_min >= 0)
+and, with reverse, also the reverse cone
+    -v_rev <= v <= 0,      v tan(delta_hi) / L <= omega <= v tan(delta_lo) / L,
+both meaning delta_lo <= delta <= delta_hi for delta = atan(omega L / v); at v = 0 they force
+omega = 0 (the car cannot turn in place). The union of the two cones (a bow tie through the origin)
+is not convex, so the problem is solved on each cone and the cheaper feasible solution is kept
+(ties: forward). delta_lo/hi (from the controller) combine the servo limit and the servo rate limit
+around the last command, so the published input is exactly the solution (no clipping after it).
+
+Logged per obstacle: ObstacleInfo.B is the value the filter enforced -- B(xhat, c P) for trcbf,
+the ball value for ball, h_j(xhat) for nominal, nan for none and mrcbf. robust_values() gives
+B(xhat, P) for every method.
+"""
+
+import math
+import time
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from trcbf_ros.core import qp
+from trcbf_ros.core.model import d_matrices, g_matrix
+from trcbf_ros.core.trs import TRSWorkspace
+
+H_OBS = np.diag([2.0, 2.0, 0.0])
+CASE_CODE = {'interior': 0, 'regular': 1, 'hard': 2, 'hard_multi': 3, 'nominal': -1, 'mrcbf': -2}
+METHODS = ('none', 'nominal', 'trcbf', 'ball', 'mrcbf')
+N_INPUT_ROWS = 4
+CONE_FORWARD, CONE_REVERSE, CONE_NONE = 1, -1, 0
+
+
+@dataclass
+class Obstacle:
+    cx: float
+    cy: float
+    rho: float  # r_j + r_car
+
+
+@dataclass
+class ObstacleInfo:
+    B: float = math.nan          # value the filter enforced (see the module docstring)
+    lam: float = math.nan
+    case: int = -1
+    x_star: np.ndarray = field(default_factory=lambda: np.full(3, math.nan))
+
+
+@dataclass
+class FilterResult:
+    u: np.ndarray
+    feasible: bool
+    obstacles: list
+    n_active: int
+    solve_time: float
+    cone: int = CONE_NONE        # CONE_FORWARD, CONE_REVERSE, or CONE_NONE if infeasible
+
+
+class SafetyFilter:
+
+    def __init__(self, obstacles, method, d, L, k_alpha, eta, v_min, v_max, delta_max,
+                 w_omega=1.0, reverse=False, v_rev=0.0):
+        if method not in METHODS:
+            raise ValueError(f'method must be one of {METHODS}, got {method!r}')
+        if v_min < 0.0:
+            raise ValueError('v_min must be >= 0 (reverse driving is the reverse cone)')
+        if not (math.isfinite(w_omega) and w_omega > 0.0):
+            raise ValueError(f'w_omega must be > 0, got {w_omega}')
+        if not v_rev >= 0.0:
+            raise ValueError(f'v_rev must be >= 0, got {v_rev}')
+        self.obstacles = list(obstacles)
+        self.method = method
+        self.d, self.L = float(d), float(L)
+        self.k_alpha, self.eta = float(k_alpha), float(eta)
+        self.v_min, self.v_max = float(v_min), float(v_max)
+        self.delta_max = float(delta_max)
+        self.w_omega, self.reverse, self.v_rev = float(w_omega), bool(reverse), float(v_rev)
+        self.cones = (True, False) if self.reverse else (True,)
+        self._mr = None
+        if method == 'mrcbf' and self.obstacles:
+            from trcbf_ros.core.mrcbf import MRCBF
+            self._mr = MRCBF(len(self.obstacles), self.w_omega)
+
+    # ------------------------------------------------------------------
+    def input_rows(self, lo=None, hi=None, forward=True):
+        """Rows A u >= b of the forward (or reverse) cone for the steering window [lo, hi]
+        (default: the steering limit)."""
+        lo = -self.delta_max if lo is None else max(-self.delta_max, lo)
+        hi = self.delta_max if hi is None else min(self.delta_max, hi)
+        if lo > hi:
+            raise ValueError(f'empty steering window [{lo}, {hi}]')
+        if forward:
+            A = [[1.0, 0.0], [-1.0, 0.0],
+                 [math.tan(hi) / self.L, -1.0],
+                 [-math.tan(lo) / self.L, 1.0]]
+            b = [self.v_min, -self.v_max, 0.0, 0.0]
+        else:
+            A = [[-1.0, 0.0], [1.0, 0.0],
+                 [-math.tan(hi) / self.L, 1.0],
+                 [math.tan(lo) / self.L, -1.0]]
+            b = [0.0, -self.v_rev, 0.0, 0.0]
+        return A, b
+
+    def nominal_rows(self, xhat):
+        G = g_matrix(xhat[2], self.d)
+        A, b, infos = [], [], []
+        for ob in self.obstacles:
+            dp = xhat[:2] - (ob.cx, ob.cy)
+            h = float(dp @ dp - ob.rho ** 2)
+            A.append(2.0 * dp @ G[:2, :])
+            b.append(-self.k_alpha * h)
+            infos.append(ObstacleInfo(B=h, case=CASE_CODE['nominal'], x_star=xhat.copy()))
+        return A, b, infos
+
+    def robust_values(self, xhat, P):
+        """B_j(xhat, P) = min over E_gamma(P) of h_j, for logging (paper eq:B)."""
+        ws = TRSWorkspace(H_OBS, P)
+        out = []
+        for ob in self.obstacles:
+            dp = xhat[:2] - (ob.cx, ob.cy)
+            q = np.array([2.0 * dp[0], 2.0 * dp[1], 0.0])
+            out.append(float(dp @ dp - ob.rho ** 2) + ws.solve(q, self.eta).value)
+        return out
+
+    def trcbf_rows(self, xhat, P, c, c_dot, Q):
+        Pc = c * P
+        ws = TRSWorkspace(H_OBS, Pc)
+        G = g_matrix(xhat[2], self.d)
+        D = d_matrices(xhat[2], self.d)
+        Pdot_u = [c * (Di @ P + P @ Di.T) for Di in D]
+        Pdot_0 = c_dot * P + c * Q
+        A, b, infos = [], [], []
+        for ob in self.obstacles:
+            dp = xhat[:2] - (ob.cx, ob.cy)
+            h0 = float(dp @ dp - ob.rho ** 2)
+            q = np.array([2.0 * dp[0], 2.0 * dp[1], 0.0])
+            res = ws.solve(q, self.eta)
+            B = h0 + res.value
+            e = res.e
+            x_star = xhat + e
+            grad = np.array([2.0 * (x_star[0] - ob.cx), 2.0 * (x_star[1] - ob.cy), 0.0])
+            w = np.linalg.solve(Pc, e)
+            a = np.array([grad @ G[:, i] - res.lam * (w @ Pdot_u[i] @ w) for i in range(2)])
+            A.append(a)
+            b.append(res.lam * (w @ Pdot_0 @ w) - self.k_alpha * B)
+            infos.append(ObstacleInfo(B=B, lam=res.lam, case=CASE_CODE.get(res.case, 9),
+                                      x_star=x_star))
+        return A, b, infos
+
+    def ball_rows(self, xhat, P, Q):
+        """TRCBF-ball rows: B on the ball lam_1 I. With the Lagrangian convention of trs.py the
+        value depends on lam_1 through  dB/d lam_1 = -lam* ||e*||^2 / lam_1^2."""
+        lam_all, V = np.linalg.eigh(P[:2, :2])
+        lam1, v1 = float(lam_all[-1]), np.array([V[0, -1], V[1, -1], 0.0])
+        ws = TRSWorkspace(H_OBS, lam1 * np.eye(3))
+        G = g_matrix(xhat[2], self.d)
+        D = d_matrices(xhat[2], self.d)
+        ldot_u = [float(v1 @ (Di @ P + P @ Di.T) @ v1) for Di in D]
+        ldot_0 = float(v1 @ Q @ v1)
+        A, b, infos = [], [], []
+        for ob in self.obstacles:
+            dp = xhat[:2] - (ob.cx, ob.cy)
+            q = np.array([2.0 * dp[0], 2.0 * dp[1], 0.0])
+            res = ws.solve(q, self.eta)
+            B = float(dp @ dp - ob.rho ** 2) + res.value
+            x_star = xhat + res.e
+            grad = np.array([2.0 * (x_star[0] - ob.cx), 2.0 * (x_star[1] - ob.cy), 0.0])
+            k = res.lam * float(res.e @ res.e) / lam1 ** 2
+            A.append(np.array([grad @ G[:, i] - k * ldot_u[i] for i in range(2)]))
+            b.append(k * ldot_0 - self.k_alpha * B)
+            infos.append(ObstacleInfo(B=B, lam=res.lam, case=CASE_CODE.get(res.case, 9),
+                                      x_star=x_star))
+        return A, b, infos
+
+    # ------------------------------------------------------------------
+    def project(self, u_des, A_ob, b_ob, lo=None, hi=None):
+        """Weighted projection of u_des onto {A_ob u >= b_ob} within U (each cone, cheaper wins).
+
+        Returns (u, feasible, active rows of the chosen cone's problem, cone)."""
+        u_des = np.asarray(u_des, dtype=float)
+        s = math.sqrt(self.w_omega)
+        z_des = np.array([u_des[0], s * u_des[1]])
+        best = (u_des.copy(), False, np.zeros(N_INPUT_ROWS + len(b_ob), dtype=bool), CONE_NONE)
+        best_cost = math.inf
+        for fwd in self.cones:
+            A_in, b_in = self.input_rows(lo, hi, fwd)
+            A = np.array(A_in + [list(r) for r in A_ob], dtype=float)
+            b = np.array(b_in + list(b_ob), dtype=float)
+            A[:, 1] /= s                     # z = (v, s omega): ||z - z_des||^2 is the weighted cost
+            z, ok, active = qp.project(z_des, A, b)
+            if not ok:
+                continue
+            u = np.array([z[0], z[1] / s])
+            cost = (u[0] - u_des[0]) ** 2 + self.w_omega * (u[1] - u_des[1]) ** 2
+            if cost < best_cost:
+                best = (u, True, active, CONE_FORWARD if fwd else CONE_REVERSE)
+                best_cost = cost
+        return best
+
+    def solve(self, u_des, xhat, P, c=1.0, c_dot=0.0, Q=None, lo=None, hi=None):
+        t0 = time.perf_counter()
+        Q = np.zeros((3, 3)) if Q is None else Q
+        if self._mr is not None:
+            from trcbf_ros.core.mrcbf import CHECK_TOL, mr_rows, soc_slack
+            rows = mr_rows(self.obstacles, xhat, P, self.eta, self.k_alpha, self.d)
+            cones = [self.input_rows(lo, hi, fwd) for fwd in self.cones]
+            u, feasible, k = self._mr.solve(u_des, rows, cones)
+            infos = [ObstacleInfo(case=CASE_CODE['mrcbf']) for _ in self.obstacles]  # no x*
+            n_active = int(np.sum(np.abs(soc_slack(rows, u)) <= 1e3 * CHECK_TOL)) if feasible else 0
+            cone = (CONE_FORWARD if self.cones[k] else CONE_REVERSE) if feasible else CONE_NONE
+            return FilterResult(u=u, feasible=feasible, obstacles=infos, n_active=n_active,
+                                solve_time=time.perf_counter() - t0, cone=cone)
+        if self.method == 'nominal':
+            Ab, bb, infos = self.nominal_rows(xhat)
+        elif self.method == 'trcbf':
+            Ab, bb, infos = self.trcbf_rows(xhat, P, c, c_dot, Q)
+        elif self.method == 'ball':
+            Ab, bb, infos = self.ball_rows(xhat, P, Q)
+        else:                                # none, or mrcbf without obstacles
+            Ab, bb, infos = [], [], [ObstacleInfo() for _ in self.obstacles]
+        u, feasible, active, cone = self.project(u_des, Ab, bb, lo, hi)
+        return FilterResult(u=u, feasible=feasible, obstacles=infos,
+                            n_active=int(active[N_INPUT_ROWS:].sum()),
+                            solve_time=time.perf_counter() - t0, cone=cone)
