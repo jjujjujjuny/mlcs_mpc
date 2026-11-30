@@ -50,3 +50,48 @@ ax[0].axis('equal');ax[0].legend()
 _,_,k0,_=curve(p0)
 ax[1].plot(k0,c='gray');ax[1].plot(kap);ax[1].axhline(KMAX,ls=':');ax[1].axhline(-KMAX,ls=':')
 plt.savefig(f'flat_{KMAX}.png',dpi=70)
+
+# ── 전처리 없이 바로 MPC 표 (11-30): 위 Fourier 곡선에서 s·heading·곡률을 해석적으로 ─────
+#   python3 tools/flatten_track.py 0.85 --prep megalab_wide
+#   → lab_map/data/tracks/<이름>/prep_<이름>.csv (s,x,y,heading,curvature,track_width,w_left,w_right)
+#   저자 전처리 (splprep s=2.0, 20 cm 재샘플) 는 곡률을 바꾼다 (이 트랙: 설계 R 1.17 → 0.93).
+if '--prep' in sys.argv:
+    import os
+    name = sys.argv[sys.argv.index('--prep') + 1]
+    TT = np.linspace(0, 2 * np.pi, 20000, endpoint=False)
+    k_ = np.arange(1, K + 1)
+    Cd, Sd = np.cos(np.outer(TT, k_)), np.sin(np.outer(TT, k_))
+    p = r.x
+    ax_, bx_, ay_, by_ = p[1:K + 1], p[K + 1:2 * K + 1], p[2 * K + 2:3 * K + 2], p[3 * K + 2:]
+    Xd = p[0] + Cd @ ax_ + Sd @ bx_; Yd = p[2 * K + 1] + Cd @ ay_ + Sd @ by_
+    dX = -Sd @ (k_ * ax_) + Cd @ (k_ * bx_); dY = -Sd @ (k_ * ay_) + Cd @ (k_ * by_)
+    ddX = -Cd @ (k_ * k_ * ax_) - Sd @ (k_ * k_ * bx_); ddY = -Cd @ (k_ * k_ * ay_) - Sd @ (k_ * k_ * by_)
+    sp_ = np.hypot(dX, dY)
+    sd = np.r_[0, np.cumsum(sp_ * (TT[1] - TT[0]))]
+    Ltot = sd[-1]
+    SS = np.arange(0, Ltot - 0.025, 0.05)
+    Ti = np.interp(SS, sd, np.r_[TT, 2 * np.pi])
+    f_ = lambda a: np.interp(Ti, TT, a, period=2 * np.pi)
+    xs, ys = f_(Xd), f_(Yd)
+    hd = np.unwrap(np.arctan2(f_(dY), f_(dX)))
+    kd = f_((dX * ddY - dY * ddX) / sp_ ** 3)
+    HW, MRG, WMAX = 0.30, 0.10, 0.50
+    def wall(sign):
+        nx, ny = -np.sin(hd) * sign, np.cos(hd) * sign
+        w = np.full(len(xs), WMAX)
+        for j in range(len(xs)):
+            for ww in np.arange(WMAX, 0.0, -0.01):
+                px, py = xs[j] + (ww - MRG) * nx[j], ys[j] + (ww - MRG) * ny[j]
+                if -2.20 <= px <= 2.12 and -2.90 <= py <= 2.72:
+                    w[j] = ww; break
+            w[j] = max(w[j], HW)
+        n = 10      # ±0.5 m 최소 (부드럽게)
+        return np.array([w[[(j + i) % len(w) for i in range(-n, n + 1)]].min() for j in range(len(w))])
+    wl, wr = wall(+1), wall(-1)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    out = os.path.join(root, 'lab_map/data/tracks', name, f'prep_{name}.csv')
+    hd = np.arctan2(np.sin(hd), np.cos(hd))     # 저자 형식처럼 (-π, π]
+    np.savetxt(out, np.c_[SS, xs, ys, hd, kd, np.full(len(xs), 2 * HW), wl, wr], delimiter=',',
+               header='s,x,y,heading,curvature,track_width,w_left,w_right', comments='', fmt='%.6f')
+    print(f'→ {out}: {len(xs)} 점, 길이 {Ltot:.2f} m, R_min {1 / abs(kd).max():.3f} m, '
+          f'벽 왼쪽 {wl.min():.2f}~{wl.max():.2f} 오른쪽 {wr.min():.2f}~{wr.max():.2f}')
