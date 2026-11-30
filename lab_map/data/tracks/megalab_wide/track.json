@@ -1,6 +1,6 @@
 {
   "name": "megalab_wide",
-  "created": "2026-11-30T17:44:12",
+  "created": "2026-11-30T19:29:15",
   "source": "tools/track_from_lap.py (수동 주행 기록 src/mlcs_mpc/waypoints/megalab_wide_smooth.csv 의 1번째 바퀴)",
   "coordinate_frame": {
     "name": "mocap_world",
@@ -11,7 +11,7 @@
   "generation": {
     "clicked_points": [],
     "spline": "scipy.interpolate.splprep(k=3, per=1) — 근사 평활",
-    "smooth_dev_m": 0.01,
+    "smooth_dev_m": 0.06,
     "spacing_m": 0.05,
     "half_width_m": 0.3,
     "width_right_m": [
@@ -31,33 +31,33 @@
   },
   "geometry": {
     "closed": true,
-    "path_length_m": 15.128300841192546,
-    "num_points": 303,
-    "max_abs_kappa": 1.9218221289729198,
-    "min_radius_m": 0.5203395178587263,
+    "path_length_m": 14.075659238421654,
+    "num_points": 282,
+    "max_abs_kappa": 1.3999487167734084,
+    "min_radius_m": 0.7143118801557193,
     "infeasible_fraction": 0.0,
     "infeasible_points": 0,
     "infeasible_longest_run_m": 0.0,
     "max_bad_run_m": 0.15,
     "wall_fold_points": 0,
     "wall_fold_longest_run_m": 0.0,
-    "winding_number": 0.9993936417961464,
-    "enclosed_area_m2": 10.716290893808633,
+    "winding_number": 0.9994368244553724,
+    "enclosed_area_m2": 12.086995441700111,
     "track_width_m": 0.6,
-    "wall_to_boundary_clearance_m": 0.11495352051252367,
+    "wall_to_boundary_clearance_m": 0.015771179192937433,
     "inside_lab_boundary": true
   },
   "hypermpc_preprocessed": {
     "note": "저자 track_preprocesor.TrackReader 로 낸 값. prep_<이름>.csv 는 ./drive.sh preptrack 으로 만든다",
-    "rmse_m": 0.02182171854392266,
-    "num_points": 75,
-    "spacing_m": 0.20013581908189298,
-    "path_length_m": 15.010186431141975,
-    "min_radius_m": 0.605814546601069,
+    "rmse_m": 0.022621963736652786,
+    "num_points": 70,
+    "spacing_m": 0.2001400924582298,
+    "path_length_m": 14.009806472076086,
+    "min_radius_m": 0.9310500538038243,
     "infeasible_fraction": 0.0,
     "track_width_corrected_m": [
-      0.5095409675679226,
-      0.595241100027106
+      0.524561320363717,
+      0.5977005303224081
     ]
   }
 }
