@@ -226,6 +226,69 @@ def test_eta_dof():
         raise AssertionError(bad)
 
 
+def test_deadband_input_set():
+    """v_dead > 0: u is 0 or |v| >= v_dead, satisfies its cone's rows, and is no worse than any
+    feasible point of a grid over U = {0} U cones; a row that allows only 0 < v < v_dead gives the stop."""
+    from trcbf_ros.core.filter import CONE_STOP
+    VD = 0.105
+    rng = np.random.default_rng(31)
+    ob = Obstacle(0.0, 0.0, 0.47)
+    Q, Q_v = np.diag([1e-4, 1e-4, 2.5e-4]), np.diag([4e-3, 4e-3, 1e-2])
+    f = SafetyFilter([ob], 'trcbf', 0.2, 0.33, 1.0, ETA3, 0.0, 1.5, 0.38, w_omega=0.1,
+                     reverse=True, v_rev=0.5, v_dead=VD)
+    vs = np.r_[np.linspace(-0.5, -VD, 40), 0.0, np.linspace(VD, 1.5, 120)]
+    seen = set()
+    for _ in range(300):
+        x = np.array([rng.uniform(0.5, 1.2), rng.uniform(-0.6, 0.6), rng.uniform(-3, 3)])
+        P = rand_spd(rng, 0.03)
+        u_des = np.array([rng.uniform(0.2, 1.0), rng.uniform(-1, 1)])
+        res = f.solve(u_des, x, P, Q=Q, Q_v=Q_v)
+        A, b, infos = f.trcbf_rows(x, P, 1.0, 0.0, Q, Q_v)
+
+        def ok(u):
+            if u[0] == 0.0:
+                return u[1] == 0.0 and b[0] <= 0.0
+            fwd = u[0] > 0
+            sgn = 1.0 if fwd else -1.0
+            if (A[0][0] - sgn * infos[0].s_v) * u[0] + A[0][1] * u[1] < b[0] - 1e-7:
+                return False
+            A_in, b_in = f.input_rows(forward=fwd)
+            return all(np.dot(a, u) >= bb - 1e-9 for a, bb in zip(A_in, b_in))
+
+        def cost(u):
+            return (u[0] - u_des[0]) ** 2 + 0.1 * (u[1] - u_des[1]) ** 2
+
+        best = math.inf
+        for v in vs:
+            wmax = abs(v) * math.tan(0.38) / 0.33
+            for w in np.linspace(-wmax, wmax, 41) if v != 0.0 else [0.0]:
+                if ok((v, w)):
+                    best = min(best, cost((v, w)))
+        if not res.feasible:
+            assert best == math.inf
+            continue
+        seen.add(res.cone)
+        assert res.u[0] == 0.0 or abs(res.u[0]) >= VD - 1e-9, res.u
+        assert (res.cone == CONE_STOP) == (res.u[0] == 0.0 and res.u[1] == 0.0)
+        assert ok(res.u), res.u
+        assert cost(res.u) <= best + 1e-9
+    assert {CONE_FORWARD, CONE_REVERSE, CONE_STOP} <= seen, seen
+    g = SafetyFilter([], 'none', 0.2, 0.33, 1.0, ETA3, 0.0, 1.5, 0.38, reverse=True, v_rev=0.5)
+    u0, *_ = g.project([0.5, 0.0], [[-1.0, 0.0]], [-0.05])               # v <= 0.05
+    assert abs(u0[0] - 0.05) < 1e-12
+    gd = SafetyFilter([], 'none', 0.2, 0.33, 1.0, ETA3, 0.0, 1.5, 0.38, reverse=True, v_rev=0.5,
+                      v_dead=VD)
+    u1, ok1, _, cone = gd.project([0.5, 0.0], [[-1.0, 0.0]], [-0.05])
+    assert ok1 and cone == CONE_STOP and not np.any(u1)
+    for bad in (dict(v_dead=1.5), dict(v_dead=0.1, method='mrcbf'), dict(v_dead=-0.1)):
+        try:
+            from dataclasses import replace
+            replace(Config(), **bad).validate()
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+
+
 def test_every_filter_satisfies_its_constraints():
     """The returned u lies in the chosen cone and satisfies the method's own obstacle constraints
     (mrcbf: its second-order cones; skipped without cvxpy)."""

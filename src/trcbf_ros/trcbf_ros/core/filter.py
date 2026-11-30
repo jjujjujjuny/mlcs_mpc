@@ -43,6 +43,16 @@ is not convex, so the problem is solved on each cone and the cheaper feasible so
 (ties: forward). delta_lo/hi (from the controller) combine the servo limit and the servo rate limit
 around the last command, so the published input is exactly the solution (no clipping after it).
 
+Speed deadband v_dead > 0 (optional): the VESC speed controller does not drive the motor for
+|command| below its minimum ERPM (s_pid_min_erpm / speed_to_erpm_gain), so 0 < |v| < v_dead is not
+an input the car executes. U is then  {0} U {forward cone, v >= v_dead} U {reverse cone,
+v <= -v_dead}: the cones start at v_dead and the stop u = 0 is a third candidate, feasible iff every
+row holds at u = 0 (b_j <= 0, qp.FEAS_TOL); the cheapest feasible candidate is kept (ties: forward,
+reverse, stop). The stop costs at most v_des^2 + w omega_des^2 and the reverse cone at least
+(v_des + v_dead)^2, so near an obstacle a feasible stop wins over backing up, and it can last: at rest
+xhat does not move and B changes only through P.
+v_dead = 0 is the input set above.
+
 Logged per obstacle: ObstacleInfo.B is the value the filter enforced -- B(xhat, c P) for trcbf,
 the ball value for ball, h_j(xhat) for nominal, nan for none and mrcbf. robust_values() gives
 B(xhat, P) for every method.
@@ -62,7 +72,7 @@ H_OBS = np.diag([2.0, 2.0, 0.0])
 CASE_CODE = {'interior': 0, 'regular': 1, 'hard': 2, 'hard_multi': 3, 'nominal': -1, 'mrcbf': -2}
 METHODS = ('none', 'nominal', 'trcbf', 'ball', 'mrcbf')
 N_INPUT_ROWS = 4
-CONE_FORWARD, CONE_REVERSE, CONE_NONE = 1, -1, 0
+CONE_FORWARD, CONE_REVERSE, CONE_NONE, CONE_STOP = 1, -1, 0, 2
 
 
 @dataclass
@@ -88,13 +98,13 @@ class FilterResult:
     obstacles: list
     n_active: int
     solve_time: float
-    cone: int = CONE_NONE        # CONE_FORWARD, CONE_REVERSE, or CONE_NONE if infeasible
+    cone: int = CONE_NONE        # CONE_FORWARD, CONE_REVERSE, CONE_STOP (deadband), CONE_NONE if infeasible
 
 
 class SafetyFilter:
 
     def __init__(self, obstacles, method, d, L, k_alpha, eta, v_min, v_max, delta_max,
-                 w_omega=1.0, reverse=False, v_rev=0.0):
+                 w_omega=1.0, reverse=False, v_rev=0.0, v_dead=0.0):
         if method not in METHODS:
             raise ValueError(f'method must be one of {METHODS}, got {method!r}')
         if v_min < 0.0:
@@ -103,6 +113,10 @@ class SafetyFilter:
             raise ValueError(f'w_omega must be > 0, got {w_omega}')
         if not v_rev >= 0.0:
             raise ValueError(f'v_rev must be >= 0, got {v_rev}')
+        if not (math.isfinite(v_dead) and 0.0 <= v_dead < v_max):
+            raise ValueError(f'need 0 <= v_dead < v_max, got {v_dead}')
+        if v_dead > 0.0 and method == 'mrcbf':
+            raise ValueError('the speed deadband is implemented for the QP methods only')
         self.obstacles = list(obstacles)
         self.method = method
         self.d, self.L = float(d), float(L)
@@ -110,7 +124,9 @@ class SafetyFilter:
         self.v_min, self.v_max = float(v_min), float(v_max)
         self.delta_max = float(delta_max)
         self.w_omega, self.reverse, self.v_rev = float(w_omega), bool(reverse), float(v_rev)
-        self.cones = (True, False) if self.reverse else (True,)
+        self.v_dead = float(v_dead)
+        # the reverse cone is empty when its speed limit is inside the deadband
+        self.cones = (True, False) if self.reverse and self.v_rev >= self.v_dead else (True,)
         self._mr = None
         if method == 'mrcbf' and self.obstacles:
             from trcbf_ros.core.mrcbf import MRCBF
@@ -128,12 +144,12 @@ class SafetyFilter:
             A = [[1.0, 0.0], [-1.0, 0.0],
                  [math.tan(hi) / self.L, -1.0],
                  [-math.tan(lo) / self.L, 1.0]]
-            b = [self.v_min, -self.v_max, 0.0, 0.0]
+            b = [max(self.v_min, self.v_dead), -self.v_max, 0.0, 0.0]
         else:
             A = [[-1.0, 0.0], [1.0, 0.0],
                  [-math.tan(hi) / self.L, 1.0],
                  [math.tan(lo) / self.L, -1.0]]
-            b = [0.0, -self.v_rev, 0.0, 0.0]
+            b = [self.v_dead, -self.v_rev, 0.0, 0.0]
         return A, b
 
     def nominal_rows(self, xhat):
@@ -240,6 +256,13 @@ class SafetyFilter:
             if cost < best_cost:
                 best = (u, True, active, CONE_FORWARD if fwd else CONE_REVERSE)
                 best_cost = cost
+        b_arr = np.asarray(b_ob, dtype=float)
+        if self.v_dead > 0.0 and np.all(b_arr <= qp.FEAS_TOL * np.maximum(1.0, np.abs(b_arr))):
+            cost = u_des[0] ** 2 + self.w_omega * u_des[1] ** 2       # the stop u = 0
+            if cost < best_cost:
+                active = np.zeros(N_INPUT_ROWS + len(b_ob), dtype=bool)
+                active[N_INPUT_ROWS:] = b_arr >= -qp.FEAS_TOL * np.maximum(1.0, np.abs(b_arr))
+                best = (np.zeros(2), True, active, CONE_STOP)
         return best
 
     def solve(self, u_des, xhat, P, c=1.0, c_dot=0.0, Q=None, lo=None, hi=None, Q_v=None):

@@ -26,6 +26,7 @@
     v_max: 1.5
     reverse: true               # 후진 허용: 전진 cone 과 후진 cone 을 따로 풀고 비용이 작은 쪽 (길이 막힌 장면에 필요, 시뮬)
     v_rev_max: 0.5              # 후진 속도 상한. 실제 상한은 min(v_rev_max, v_ref)
+    v_dead: 0.0                 # 속도 데드밴드: VESC 는 |v| < s_pid_min_erpm / speed_to_erpm_gain (11-30: 500 / 4781.5 = 0.105) 을 돌리지 않는다. >0 이면 QP 가 v = 0 또는 |v| ≥ v_dead 만 고른다
     steer_rate_in_qp: true      # 서보 변화율 한계를 QP 제약으로 (QP 해를 그대로 내보낸다)
 
     # ── 가상 장애물 (웨이포인트 경로의 Frenet 좌표, 반지름 r) [m] ──────────

@@ -136,7 +136,7 @@ Ctrl+C (0.3 s 동안 speed=0 을 보내고 내린다). 하드웨어 킬스위치
 | `delta_des, ud_*, u_*` | pure pursuit 조향각, 조향 한계 안으로 자른 $u_{\mathrm{des}}$, 걸러진 입력 |
 | `delta, steer_cmd, speed_cmd` | 실제 조향각, 서보 명령, 속도 명령 |
 | `feasible, n_active, solve_ms` | QP (MR-CBF 는 SOCP) |
-| `cone` | 고른 입력 cone: 1 전진, −1 후진, 0 infeasible |
+| `cone` | 고른 입력 cone: 1 전진, −1 후진, 2 정지 (데드밴드 `v_dead` > 0 일 때의 u = 0), 0 infeasible |
 | `h{j}` | 장애물 j 의 실제 barrier (정답 기준, 음수면 충돌) |
 | `B{j}` | robust 값 $B(\hat x, P)$ — 모든 method 에서 같은 정의 |
 | `Bc{j}` | filter 가 지킨 값: trcbf 는 $B(\hat x, cP)$, nominal 은 $h(\hat x)$, none 은 nan |

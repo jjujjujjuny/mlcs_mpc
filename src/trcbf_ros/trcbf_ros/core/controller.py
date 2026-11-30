@@ -63,6 +63,8 @@ class Config:
     v_max: float = 1.5
     reverse: bool = False              # also solve on the reverse cone -v_rev <= v <= 0 (filter.py)
     v_rev_max: float = 0.5             # reverse speed limit; the filter uses v_rev = min(v_rev_max, v_ref)
+    v_dead: float = 0.0                # speed deadband [m/s]: the VESC does not drive |v| < v_dead
+                                       # (s_pid_min_erpm / speed_to_erpm_gain); U = {0} U {|v| >= v_dead}
     # virtual obstacles in Frenet coordinates of the waypoint path [m] (core/frenet.py): s = arc
     # length from the first waypoint, d = lateral offset, + to the left of the driving direction.
     # Defaults: beside 1108_5_track_mocap.csv at 30/58/85 % of the lap, the path passing 3 cm
@@ -128,6 +130,10 @@ class Config:
             raise ValueError(f'w_omega must be > 0, got {self.w_omega}')
         if not (math.isfinite(self.v_rev_max) and self.v_rev_max >= 0.0):
             raise ValueError(f'v_rev_max must be >= 0, got {self.v_rev_max}')
+        if not (math.isfinite(self.v_dead) and 0.0 <= self.v_dead < self.v_max):
+            raise ValueError(f'need 0 <= v_dead < v_max, got {self.v_dead}')
+        if self.v_dead > 0.0 and self.method == 'mrcbf':
+            raise ValueError('the speed deadband is implemented for the QP methods only')
         self.ticks_per_meas()
         self.obstacle_sd()
 
@@ -208,7 +214,8 @@ class TrcbfController:
         self.Q_v = np.diag([cfg.q_pos_v, cfg.q_pos_v, cfg.q_theta_v])
         self.filter = SafetyFilter(self.obstacles, cfg.method, cfg.d, cfg.wheelbase,
                                    cfg.k_alpha, self.eta, cfg.v_min, cfg.v_max, self.delta_max,
-                                   w_omega=cfg.w_omega, reverse=cfg.reverse, v_rev=cfg.v_rev())
+                                   w_omega=cfg.w_omega, reverse=cfg.reverse, v_rev=cfg.v_rev(),
+                                   v_dead=cfg.v_dead)
         self.pursuit = PurePursuit(path_xy, cfg.wheelbase, cfg.d, cfg.lookahead, cfg.v_ref,
                                    self.delta_max)
         self.ekf = PoseEKF(cfg.d, self.Q, self.Q_v)
