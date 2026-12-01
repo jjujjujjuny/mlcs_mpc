@@ -635,8 +635,11 @@ def test_closed_loop_smoke():
 
 
 def test_closed_loop_blocked_path_with_reverse():
-    """Car settings of the yaml, obstacles on the path (obs_lateral 0), deterministic plant: trcbf and
-    ball stay safe, and the filter uses the reverse cone. mrcbf: one short run and its solve time."""
+    """Obstacles on the path (obs_lateral 0), deterministic plant. Car settings of the yaml (preset C,
+    k_alpha 1, deadband, Q(v)) and the 11-30 settings (k_alpha 10, no deadband, constant Q): trcbf and
+    ball stay safe; with the 11-30 settings the filter uses the reverse cone (preset C slows down far
+    from the obstacle and does not need to back up). mrcbf (no deadband): one short run and its solve
+    time."""
     if not os.path.isfile(TRACK):
         print('  (skip: mlcs_mpc waypoints not found)')
         return
@@ -649,16 +652,19 @@ def test_closed_loop_blocked_path_with_reverse():
 
     from trcbf_ros.core.sim import simulate, summarize
     path = load_path(TRACK)
+    old = replace(base, k_alpha=10.0, v_dead=0.0, r_car=0.35, v_ref=0.5, lookahead=0.67,
+                  q_pos=0.002, q_theta=0.005, q_pos_v=0.0, q_theta_v=0.0)
     for meth in ('trcbf', 'ball'):
-        rows = simulate(replace(base, method=meth), path, 0, 25.0, process_noise=False)
-        s = summarize(rows, len(base.obs_s))
-        assert not s['unsafe'], (meth, s)
+        for cfg in (base, old):
+            rows = simulate(replace(cfg, method=meth), path, 0, 25.0, process_noise=False)
+            s = summarize(rows, len(base.obs_s))
+            assert not s['unsafe'], (meth, cfg.k_alpha, s)
         assert any(r['cone'] == CONE_REVERSE for r in rows), meth
     import importlib.util
     if importlib.util.find_spec('cvxpy') is None:
         print('  (mrcbf skipped: cvxpy not installed)')
         return
-    rows = simulate(replace(base, method='mrcbf'), path, 0, 6.0, process_noise=False)
+    rows = simulate(replace(base, method='mrcbf', v_dead=0.0), path, 0, 6.0, process_noise=False)
     s = summarize(rows, len(base.obs_s))
     g = np.array([[r['gt_x'], r['gt_y']] for r in rows])
     assert not s['unsafe'], s

@@ -1,6 +1,14 @@
 # ═══════════════════════════════════════════════════════════════════
 #  trcbf_node 설정 — 이름은 trcbf_ros/core/controller.py 의 Config 와 노드 파라미터다
-#  (test/test_core.py 가 모든 키를 대조한다). 값은 첫 시험용 예시이고 실차에서 조정한다.
+#  (test/test_core.py 가 모든 키를 대조한다).
+#
+#  기본값 = 조합 C (12-01, TRCBF 저장소 Lab Records car_sim_study v12): k_alpha 1, 후진, 0.75 m/s,
+#  r_car 0.32, 속도 비례 Q(v), 속도 데드밴드. 11-30 실차 로그에 맞춘 트윈 (바퀴 τ 0.25 s) 에서 고른 값.
+#    A (0.5 m/s):          v_ref:=0.5 lookahead:=0.67
+#    B (0.5 m/s, 후진 끔): v_ref:=0.5 lookahead:=0.67 reverse:=false
+#    데드밴드 끄기:        v_dead:=0
+#    Q(v) 끄기:            qv:=false   (config/qv_off.yaml = 11-30 의 상수 Q)
+#  예) ./drive.sh trcbf scenario:=side1 v_dead:=0 qv:=false
 #
 #  조향 맵·서보 한계 (steer_map_cmd/act, max_steer, max_steer_rate) 는 여기 두지 않는다.
 #  launch 가 mlcs_mpc 의 config/hmpc.yaml 에서 읽어 넘긴다 (한 곳에서만 관리).
@@ -19,14 +27,14 @@
     # ── 차량 [m] ────────────────────────────────────────────────────
     wheelbase: 0.33             # mlcs_mpc vehicle.yaml 실측
     d: 0.2                      # control point: 뒤축에서 앞으로 d. 조향이 ṗ 에 d 배로 들어간다
-    r_car: 0.35                 # control point 중심으로 차체(0.505 x 0.27)를 덮는 원. d=0.2 면 최소 0.31
+    r_car: 0.32                 # control point 중심으로 차체(0.505 x 0.27)를 덮는 원. d=0.2 면 최소 0.31. 11-30 은 0.35
 
     # ── 입력 집합 U [m/s] ───────────────────────────────────────────
     v_min: 0.0                  # 0 이면 filter 가 멈출 수 있다. 0.2 로 두면 장애물 앞에서 QP 가 infeasible
     v_max: 1.5
     reverse: true               # 후진 허용: 전진 cone 과 후진 cone 을 따로 풀고 비용이 작은 쪽 (길이 막힌 장면에 필요, 시뮬)
     v_rev_max: 0.5              # 후진 속도 상한. 실제 상한은 min(v_rev_max, v_ref)
-    v_dead: 0.0                 # 속도 데드밴드: VESC 는 |v| < s_pid_min_erpm / speed_to_erpm_gain (11-30: 500 / 4781.5 = 0.105) 을 돌리지 않는다. >0 이면 QP 가 v = 0 또는 |v| ≥ v_dead 만 고른다
+    v_dead: 0.105               # 속도 데드밴드: VESC 는 |v| < s_pid_min_erpm / speed_to_erpm_gain (11-30: 500 / 4781.5 = 0.105) 을 돌리지 않는다. >0 이면 QP 가 v = 0 또는 |v| ≥ v_dead 만 고른다. 0 = 끔 (v_dead:=0)
     steer_rate_in_qp: true      # 서보 변화율 한계를 QP 제약으로 (QP 해를 그대로 내보낸다)
 
     # ── 가상 장애물 (웨이포인트 경로의 Frenet 좌표, 반지름 r) [m] ──────────
@@ -44,7 +52,7 @@
     gamma: 0.99                 # confidence level → η_γ = χ²_{3,γ} = 11.34 (0.95 면 7.81; 직선 sweep 에서 0.99 가 unsafe 가 적었다)
     epsilon: 0.05               # update 1회당 위반 확률 (margin=true 일 때)
     kappa: 1.0                  # κ_k 상한 (EKF 는 미리 모르므로 1)
-    k_alpha: 10.0               # α(B) = k_alpha·B [1/s]. 1 이면 장애물 근처에서 거의 항상 infeasible (시뮬)
+    k_alpha: 1.0                # α(B) = k_alpha·B [1/s]. 11-30 은 10: 실차 obs1 에서 안전 원 안 10~17 cm 까지 들어가 멈췄고, 실차 맞춤 트윈에서 1.0 m/s 360 run 중 239 run 이 원 안 (1 은 0)
 
     # ── 측정 (mocap + 주입 noise) 과 EKF ─────────────────────────────
     noise: 'iso'                # iso | aniso (차체 기준 앞뒤 sigma_par, 옆 sigma_perp)
@@ -53,16 +61,20 @@
     sigma_par: 0.15             # aniso [m]
     sigma_perp: 0.03            # aniso [m]
     seed: 0                     # run k 의 noise seed = seed + k (모든 filter 가 같은 noise 열)
-    q_pos: 0.002                # EKF process noise [m²/s] — 구동기 지연을 덮을 만큼. 주행 로그로 맞출 것
-    q_theta: 0.005              # [rad²/s]
-    q_pos_v: 0.0                # 속도 비례분: Q(v) = Q + |v|·diag(q_pos_v, q_pos_v, q_theta_v) — 움직인 거리만큼 오차가 쌓인다 [m²/m]
-    q_theta_v: 0.0              # [rad²/m]. 0 이면 지금처럼 Q 상수
+    # EKF process noise Q(v) = diag(q_pos, q_pos, q_theta) + |v|·diag(q_pos_v, q_pos_v, q_theta_v): 바퀴가 명령을
+    # 0.2~0.4 s 늦게 따라가서 생기는 모델 오차는 달릴 때만 쌓인다 (11-30 로그: |명령 − 실제 속도| < 0.1 m/s 면
+    # coverage 98 %, 넘으면 44~74 %). 0.75 m/s 에서 11-30 상수 Q (0.002, 0.005) 의 3.1 배, 서 있으면 0.1 배.
+    # 끄기 (11-30 상수 Q): qv:=false
+    q_pos: 0.0002               # [m²/s]
+    q_theta: 0.0005             # [rad²/s]
+    q_pos_v: 0.008              # [m²/m]
+    q_theta_v: 0.02             # [rad²/m]
     eta_dof: 3                  # η = χ²_{eta_dof,γ}. 3 = 자세 전체, 2 = 위치만 (barrier 가 위치에만 달려 있어 충분, 타원이 작아진다)
 
     # ── nominal controller (pure pursuit) ───────────────────────────
     waypoint_file: 'o_track.csv'   # ★ 11-30: O자 (파일 순서 = 시계 방향, 메인 PC PP 시뮬과 같음). 원래 '1108_5_track_mocap.csv'
-    lookahead: 0.67             # L_d [m]. ★ 메인 PC 11-30 1943: lookahead = 0.5 + 0.33·v_ref (v 0.5 → 0.67, 1.0 → 0.83, 1.5 → 1.0). 원래 0.6
-    v_ref: 0.5                  # [m/s]. 구동기 지연 (바퀴 0.4 s) 때문에 낮게 시작
+    lookahead: 0.75             # L_d [m]. ★ 메인 PC 11-30 1943: lookahead = 0.5 + 0.33·v_ref (v 0.5 → 0.67, 0.75 → 0.75, 1.0 → 0.83, 1.5 → 1.0)
+    v_ref: 0.75                 # [m/s]. 조합 C. 실차 맞춤 트윈에서 0.75 가 0.5 (A, B) 보다 모든 장면에서 낫다
 
     # ── 노드 ────────────────────────────────────────────────────────
     state_timeout: 0.2          # /mpc/state 가 이보다 오래되면 정지 [s]
