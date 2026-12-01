@@ -1360,6 +1360,15 @@ pathrec)
     PR_LOG="$(run_log pathrec)"
     python3 "$SCRIPT_DIR/tools/path_recorder.py" >"$PR_LOG" 2>&1 &
     PIDS="$PIDS $!"
+    # ★ 12-01: 100 Hz 주행 로그도 같이 (시각·위치·바퀴 속도) — mocap 이 끊긴 순간·위치를 찾아 mocap 범위를 잰다
+    #   (path_recorder 는 5 cm 마다 위치만 남겨 끊김을 못 본다). start_data_logger 는 check_state 실패 시 끝내 버려 직접 띄운다
+    mkdir -p "${MLCS_DATA:-$HOME/mlcs_data}"
+    ros2 run mlcs_mpc data_logger --ros-args -p output_dir:="${MLCS_DATA:-$HOME/mlcs_data}" -p tag:=pathrec \
+        >/tmp/mlcs_datalog.log 2>&1 &
+    PIDS="$PIDS $!"
+    # mocap_bridge 로그 (/tmp/mlcs_mocap.log, 다음 실행이 덮어쓴다) 를 남긴다 — '불량·버림' 시각
+    ( tail -n +1 -F /tmp/mlcs_mocap.log 2>/dev/null > "$(run_log mocapbridge)" ) &
+    PIDS="$PIDS $!"
     sleep 1
     log "경로 기록 주행 — ${GRN}X = 기록 시작, Y = 정지·저장${RST} (src/mlcs_mpc/waypoints/path_<시각>.csv)"
     echo "    저장 뒤: ./drive.sh laptrack path_<시각>  → 트랙 (한 바퀴 이상 돌 것)"
