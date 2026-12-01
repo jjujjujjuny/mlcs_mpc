@@ -52,6 +52,16 @@ def _ros_params(path):
         return yaml.safe_load(f)['/**']['ros__parameters']
 
 
+def _v_dead(x):
+    """v_dead:= 인자: 0 / false / off / no = 데드밴드 끔, 아니면 숫자 [m/s]."""
+    if x.lower() in ('false', 'off', 'no'):
+        return 0.0
+    try:
+        return float(x)
+    except ValueError:
+        raise RuntimeError(f'v_dead:={x} — 숫자 [m/s] (0 또는 false = 끔)') from None
+
+
 def generate_launch_description():
     mlcs = get_package_share_directory('mlcs_mpc')
     pkg = get_package_share_directory('trcbf_ros')
@@ -100,6 +110,15 @@ def generate_launch_description():
         DeclareLaunchArgument('rviz', default_value='false'),
     ]
 
+    def scen_files(name):
+        """config/scenario_<name>.yaml (빈 이름이면 없음)."""
+        if not name:
+            return []
+        sp = os.path.join(pkg, 'config', f'scenario_{name}.yaml')
+        if not os.path.isfile(sp):
+            raise RuntimeError(f'시나리오 파일이 없다: {sp} (config/scenario_<이름>.yaml, 새로 만들었으면 colcon build)')
+        return [sp]
+
     def _nodes(context, *_a, **_k):
         def arg(name):
             return LaunchConfiguration(name).perform(context).strip()
@@ -132,10 +151,14 @@ def generate_launch_description():
         for name, conv in (('method', str), ('noise', str), ('waypoints', str), ('tag', str),
                            ('seed', int), ('k_alpha', float), ('v_ref', float), ('lookahead', float), ('max_time', float),
                            ('obs_lateral', float), ('w_omega', float), ('gamma', float),
-                           ('v_dead', lambda x: 0.0 if x.lower() in ('false', 'off', 'no') else float(x))):
+                           ('v_dead', _v_dead)):
             if arg(name):
                 over['waypoint_file' if name == 'waypoints' else name] = conv(arg(name))
-        method = over.get('method', _ros_params(trcbf_cfg)['method'])
+        # method: 명령줄 > 시나리오 파일 > trcbf.yaml
+        method = over.get('method')
+        for pf in reversed([trcbf_cfg] + scen_files(arg('scenario'))):
+            if method is None:
+                method = _ros_params(pf).get('method')
         if method == 'mrcbf' and not arg('v_dead'):
             # 데드밴드는 QP 방법 (trcbf, ball, nominal) 에만 있다. trcbf.yaml 기본 (켬) 그대로 두면 노드가 Config 오류로 멈춘다
             print('[trcbf.launch] method mrcbf: 속도 데드밴드 끔 (v_dead 0)')
@@ -155,17 +178,15 @@ def generate_launch_description():
         safety = Node(package='mlcs_mpc', executable='safety_node', name='safety_node',
                       output='screen', parameters=[safety_cfg, track_cfg],
                       condition=IfCondition(LaunchConfiguration('safety')))
-        scen = []
-        if arg('scenario'):
-            sp = os.path.join(pkg, 'config', f"scenario_{arg('scenario')}.yaml")
-            if not os.path.isfile(sp):
-                raise RuntimeError(f'시나리오 파일이 없다: {sp} (config/scenario_<이름>.yaml, 새로 만들었으면 colcon build)')
-            scen = [sp]
+        scen = scen_files(arg('scenario'))
         qv = arg('qv').lower()
         if qv not in ('', 'true', 'false', '1', '0', 'yes', 'no'):
             raise RuntimeError(f'qv:={arg("qv")} — true 또는 false')
         if qv and not truthy(qv):     # Q(v) 끔: 시나리오 뒤, 명령줄 인자 앞에 덮어쓴다
-            scen.append(os.path.join(pkg, 'config', 'qv_off.yaml'))
+            qp = os.path.join(pkg, 'config', 'qv_off.yaml')
+            if not os.path.isfile(qp):
+                raise RuntimeError(f'qv:=false 인데 {qp} 가 없다 (colcon build)')
+            scen.append(qp)
         trcbf = Node(package='trcbf_ros', executable='trcbf_node', name='trcbf_node',
                      output='screen', parameters=[trcbf_cfg] + scen + [over])
         viz = Node(package='mlcs_mpc', executable='track_viz', name='track_viz', output='screen',

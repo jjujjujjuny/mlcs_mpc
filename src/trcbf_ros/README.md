@@ -65,7 +65,7 @@ ros2 launch trcbf_ros trcbf.launch.py method:=trcbf noise:=aniso seed:=0 max_tim
 ros2 launch trcbf_ros trcbf.launch.py method:=ball tag:=S2
 
 # 장애물을 경로 쪽으로 당긴 시나리오: 모든 장애물의 횡방향 거리 |d| [m] (좌우와 s 는 그대로)
-#   0.5 = 기본 (경로가 장애물 원 밖 3 cm), 0.3 = 경로가 원 안으로 0.17 m, 0 = 경로 위
+#   0.5 = 기본 (경로가 장애물 원 밖 6 cm), 0.3 = 경로가 원 안으로 0.14 m, 0 = 경로 위 (r_car 0.32 기준)
 ros2 launch trcbf_ros trcbf.launch.py obs_lateral:=0.3 tag:=L030
 ```
 
@@ -169,7 +169,7 @@ cd src/trcbf_ros && python3 -m trcbf_ros.core.sim --path ../mlcs_mpc/waypoints/1
 ```
 
 `core/sim.py` 는 `config/trcbf.yaml` 을 읽어 none / nominal / trcbf / ball / mrcbf 를 모두 돌린다
-(mrcbf 는 cvxpy 가 있을 때만).
+(mrcbf 는 cvxpy 가 있을 때만, 데드밴드 끄고).
 
 ## 알려진 문제
 
@@ -182,7 +182,7 @@ cd src/trcbf_ros && python3 -m trcbf_ros.core.sim --path ../mlcs_mpc/waypoints/1
 2026-12-01: 11-30 TRCBF 실차 로그로 맞추면 바퀴 τ 는 0.2~0.4 s (중앙값 0.3 s) 다. 기본값 (조합 C) 은 이 값에
 맞춘 트윈에서 골랐다.
 
-**infeasible 로 오래 멈춤** (2026-11-30 시뮬, yaml 설정, 기본 배치, 6 run × 25 s): 6 run 중 5 run (지연
+**infeasible 로 오래 멈춤** (2026-11-30 시뮬, 그때의 yaml 설정 = $k_\alpha$ 10, 기본 배치, 6 run × 25 s): 6 run 중 5 run (지연
 켜면 6 run) 에서 infeasible 이 25 주기 이상 이어진다. 노드는 이때 run 을 끝낸다 (`max_infeasible_ticks`).
 예전 설정도 4 run 이었다. 멈춰 있는 동안 $\dot P=Q$ 가 $B$ 를 깎고, infeasible 주기에는 조향을
 그대로 두므로 조향 변화율 창이 움직이지 않는다. 미해결.
@@ -190,6 +190,11 @@ cd src/trcbf_ros && python3 -m trcbf_ros.core.sim --path ../mlcs_mpc/waypoints/1
 **전진·후진 전환이 잦다** (같은 시뮬, 3 run × 25 s): 속도 부호가 기본 배치에서 24~124 번, 장애물이
 경로 위 (`obs_lateral` 0) 면 최대 약 180 번 바뀐다. 시뮬 연구의 알고리즘과 같은 동작이다. 실차에서는
 `cone` 열로 확인하고, 거치대에서 먼저 볼 것.
+
+2026-12-01 기본값 (조합 C) 으로 같은 `core/sim.py` 를 돌리면 위 두 가지가 나오지 않는다: 기본 배치 6 run,
+`obs_lateral` 0 3 run (각 25 s, 지연 없음과 0.4 / 0.13 s) 모두 infeasible 주기 0, 속도 부호 전환 0.
+대신 데드밴드 + $Q(v)$ 에서는 장애물 앞에 막히면 후진하지 않고 서 있을 수 있다 (트윈에서 시간 초과 360 run
+중 19 run; 서 있는 비용이 0.105 m/s 이상 후진보다 작고, 서 있는 동안 $Q(v)$ 가 작아 정지가 계속 feasible).
 
 **예전 설정의 결과** (2026-11-24 시뮬, weight 1·전진만·γ 0.95·1 m/s, 기본 장애물 배치, 10 run × 25 s):
 
