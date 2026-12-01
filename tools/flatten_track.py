@@ -34,7 +34,47 @@ _BP = sys.argv[sys.argv.index('--boundary')+1] if '--boundary' in sys.argv else 
     os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'lab_map/data/boundary/mocap_20261201.json')
 BV = np.array([[q['x'], q['y']] for q in json.load(open(_BP))['boundary']['vertices']])
 _BPATH = _MPath(BV)
-CL_MARGIN = 0.10      # 중심선은 경계에서 이만큼 안쪽
+CL_MARGIN = float(sys.argv[sys.argv.index('--margin')+1]) if '--margin' in sys.argv else 0.10   # 중심선은 경계에서 이만큼 안쪽
+# ★ 12-01 --pull X Y S0 S1 [KMAX [MARGIN]] (여러 번 줄 수 있다): 시작 모양의 s ∈ [S0, S1] 구간을 점 (X, Y) 쪽으로 끌어당긴
+#   모양을 목표로 (가운데가 가장 많이, 양끝은 0 으로 매끄럽게). 그 구간만 곡률 한계 KMAX·경계 여유 MARGIN 을 따로 줄 수 있다.
+#   경계·곡률 벌점이 들어갈 수 있는 만큼만 들어가게 막는다.
+#   lab1201: 첫 U턴을 (3, 0) 쪽 오목한 경계로, 위쪽 U턴은 반경을 키워 (KMAX 작게) 왼쪽으로 넓게.
+_s0 = np.r_[0, np.cumsum(np.hypot(np.diff(X0), np.diff(Y0)))]
+_s0 = _s0 / (_s0[-1] + np.hypot(X0[0] - X0[-1], Y0[0] - Y0[-1])) * L     # 시작 모양 s 와 같은 축척
+KLIM = np.full(M, KMAX); MLIM = np.full(M, CL_MARGIN)
+_DX = np.zeros(M); _DY = np.zeros(M)
+_args = sys.argv[1:]
+for _i, _a in enumerate(_args):
+    if _a != '--pull':
+        continue
+    _v = []
+    for _b in _args[_i + 1:]:
+        try:
+            _v.append(float(_b))
+        except ValueError:
+            break
+    PX, PY, PS0, PS1 = _v[:4]
+    _w = np.where((_s0 >= PS0) & (_s0 <= PS1), np.sin(np.pi * (_s0 - PS0) / (PS1 - PS0)) ** 2, 0.0)
+    _j = int(np.argmin(np.where(_w > 0, np.hypot(X0 - PX, Y0 - PY), np.inf)))    # 구간에서 목표에 가장 가까운 점
+    _DX += _w * (PX - X0[_j]); _DY += _w * (PY - Y0[_j])
+    if len(_v) > 4:
+        KLIM = np.where(_w > 0.05, _v[4], KLIM)
+    if len(_v) > 5:
+        MLIM = np.where(_w > 0.05, _v[5], MLIM)
+# --straight S0 S1 [KMAX] (여러 번): 시작 모양 s ∈ [S0, S1] (S0 > S1 이면 0 을 넘어 감김) 을 곧게 — 곡률 한계 KMAX (기본 0.08)
+for _i, _a in enumerate(_args):
+    if _a != '--straight':
+        continue
+    _v = []
+    for _b in _args[_i + 1:]:
+        try:
+            _v.append(float(_b))
+        except ValueError:
+            break
+    _m = ((_s0 >= _v[0]) & (_s0 <= _v[1])) if _v[0] <= _v[1] else ((_s0 >= _v[0]) | (_s0 <= _v[1]))
+    KLIM = np.where(_m, min(_v[2] if len(_v) > 2 else 0.08, KMAX), KLIM)
+XS, YS = X0.copy(), Y0.copy()          # 끌기 전 (그림용)
+X0 = X0 + _DX; Y0 = Y0 + _DY
 def signed_in(X, Y):
     """경계까지 거리, 안쪽 +."""
     P = np.c_[X, Y]; A = BV; B = np.roll(BV, -1, axis=0); AB = B - A
@@ -44,8 +84,8 @@ def signed_in(X, Y):
 def f(p):
     X,Y,kap,sp=curve(p)
     dev=np.mean((X-X0)**2+(Y-Y0)**2)
-    kp=np.mean(np.maximum(np.abs(kap)-KMAX,0)**2)
-    bx=np.mean(np.maximum(CL_MARGIN-signed_in(X,Y),0)**2)
+    kp=np.mean(np.maximum(np.abs(kap)-KLIM,0)**2)
+    bx=np.mean(np.maximum(MLIM-signed_in(X,Y),0)**2)
     spd=np.var(sp/sp.mean())
     return dev+300*kp+3000*bx+0.01*spd
 r=minimize(f,p0,method='L-BFGS-B',options=dict(maxiter=4000,maxfun=400000))
@@ -59,7 +99,7 @@ xs=np.interp(q,s,np.r_[X,X[0]]); ys=np.interp(q,s,np.r_[Y,Y[0]])
 np.savetxt(f'flat_{KMAX}.csv',np.c_[xs,ys],delimiter=',',header='x,y',fmt='%.4f')
 import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
 fig,ax=plt.subplots(1,2,figsize=(13,6))
-ax[0].plot(X0,Y0,'--',c='gray',label='before'); ax[0].plot(X,Y,label='after')
+ax[0].plot(XS,YS,'--',c='gray',label='before'); ax[0].plot(X0,Y0,':',c='orange',label='target (pulled)'); ax[0].plot(X,Y,label='after')
 ax[0].plot(*np.r_[BV,BV[:1]].T,ls=':',c='k',lw=0.8)
 ax[0].axis('equal');ax[0].legend()
 _,_,k0,_=curve(p0)
@@ -104,6 +144,7 @@ if '--prep' in sys.argv:
         return np.array([w[[(j + i) % len(w) for i in range(-n, n + 1)]].min() for j in range(len(w))])
     wl, wr = wall(+1), wall(-1)
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    os.makedirs(os.path.join(root, 'lab_map/data/tracks', name), exist_ok=True)
     out = os.path.join(root, 'lab_map/data/tracks', name, f'prep_{name}.csv')
     hd = np.arctan2(np.sin(hd), np.cos(hd))     # 저자 형식처럼 (-π, π]
     np.savetxt(out, np.c_[SS, xs, ys, hd, kd, np.full(len(xs), 2 * HW), wl, wr], delimiter=',',
