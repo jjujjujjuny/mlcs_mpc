@@ -150,7 +150,9 @@ def generate_launch_description():
                      output='screen', parameters=[trcbf_cfg] + scen + [over])
         viz = Node(package='mlcs_mpc', executable='track_viz', name='track_viz', output='screen',
                    parameters=[safety_cfg, track_cfg,
-                               {'waypoint_file': ParameterValue(str(waypoint), value_type=str)}],
+                               {'waypoint_file': ParameterValue(str(waypoint), value_type=str),
+                                # 차 박스를 뒤축 기준으로 그리게 /mpc/state 기준점을 넘긴다 (trcbf_node 와 같은 값)
+                                'state_ref': over['state_ref']}],   # 위에서 이미 ParameterValue(str)
                    condition=IfCondition(LaunchConfiguration('viz')))
         rviz = Node(package='rviz2', executable='rviz2', name='rviz2',
                     arguments=['-d', os.path.join(mlcs, 'launch', 'track.rviz')],
