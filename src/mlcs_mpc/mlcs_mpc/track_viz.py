@@ -55,6 +55,23 @@ from visualization_msgs.msg import Marker, MarkerArray
 LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 
 
+def _mocap_ref_point():
+    """mlcs_mpc config/mocap.yaml 의 ref_point (없거나 못 읽으면 rear — 예전 동작)."""
+    try:
+        import yaml
+        from ament_index_python.packages import get_package_share_directory
+        f = os.path.join(get_package_share_directory('mlcs_mpc'), 'config', 'mocap.yaml')
+        with open(f, encoding='utf-8') as fh:
+            d = yaml.safe_load(fh) or {}
+        for v in d.values():
+            p = (v or {}).get('ros__parameters', {}) if isinstance(v, dict) else {}
+            if 'ref_point' in p:
+                return str(p['ref_point'])
+    except Exception:  # noqa: BLE001
+        pass
+    return 'rear'
+
+
 def load_xy(path):
     """CSV 에서 x,y 를 읽는다. 헤더(#/idx)와 빈 줄은 건너뛴다."""
     pts = []
@@ -95,6 +112,8 @@ class TrackViz(Node):
         self.declare_parameter('vehicle_length', 0.505)
         self.declare_parameter('vehicle_width', 0.27)
         self.declare_parameter('rear_overhang', 0.075)
+        # /mpc/state 기준점 rear | front. 빈 값 = mocap.yaml ref_point (11-26 부터 front = 앞축 중심)
+        self.declare_parameter('state_ref', '')
         # safety 경계
         self.declare_parameter('x_min', -3.0)
         self.declare_parameter('x_max', 3.0)
@@ -116,6 +135,10 @@ class TrackViz(Node):
         self.veh_len = float(gp('vehicle_length'))
         self.veh_w = float(gp('vehicle_width'))
         self.rear_oh = float(gp('rear_overhang'))
+        self.state_ref = str(gp('state_ref')).strip() or _mocap_ref_point()
+        if self.state_ref not in ('rear', 'front'):
+            raise ValueError(f'state_ref 는 rear|front: {self.state_ref!r}')
+        self.get_logger().info(f'/mpc/state 기준점 {self.state_ref} → 차·자취는 뒤축 기준으로 그린다 (wheelbase {self.L})')
         self.trail_len = int(gp('trail_len'))
         self.trail = []
 
@@ -262,9 +285,14 @@ class TrackViz(Node):
         yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y),
                          1.0 - 2.0 * (q.y * q.y + q.z * q.z))
         x, y = p.position.x, p.position.y
+        # 2026-12-01: mocap /mpc/state 는 11-26 부터 앞축 중심 (mocap.yaml ref_point) 인데 여기서는 뒤축으로 보고
+        # 그려서 차가 휠베이스만큼 앞에 그려졌다. 앞축이면 뒤축으로 옮긴다 (강체라 yaw 는 같다).
+        if self.state_ref == 'front':
+            x -= self.L * math.cos(yaw)
+            y -= self.L * math.sin(yaw)
 
         # ── 차량 외형 ───────────────────────────────────────────────
-        #   /mpc/state 는 뒤축 중심이다. 박스 중심은 거기서
+        #   (x, y) 는 뒤축 중심이다. 박스 중심은 거기서
         #   (전장/2 − 뒤오버행) 만큼 앞이다.
         cx_off = self.veh_len / 2.0 - self.rear_oh
         arr = MarkerArray()
