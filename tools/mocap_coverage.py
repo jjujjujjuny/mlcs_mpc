@@ -56,6 +56,41 @@ def runs(mask):
     return out
 
 
+def smooth_closed(p, sigma):
+    """닫힌 곡선을 둘레 길이 기준 등간격으로 다시 찍고 가우시안 (σ m) 으로 매끄럽게."""
+    p = p[:-1] if np.allclose(p[0], p[-1]) else p
+    seg = np.hypot(*np.diff(np.r_[p, p[:1]], axis=0).T)
+    s = np.r_[0, np.cumsum(seg)]
+    L, ds = s[-1], 0.02
+    q = np.arange(0, L, ds)
+    x = np.interp(q, s, np.r_[p[:, 0], p[0, 0]])
+    y = np.interp(q, s, np.r_[p[:, 1], p[0, 1]])
+    return np.c_[ndimage.gaussian_filter1d(x, sigma / ds, mode='wrap'),
+                 ndimage.gaussian_filter1d(y, sigma / ds, mode='wrap')]
+
+
+def rdp(p, eps):
+    if len(p) < 3:
+        return p
+    a, b = p[0], p[-1]
+    ab = b - a
+    nrm = np.hypot(*ab)
+    d = (np.abs(np.cross(ab, p - a)) / nrm) if nrm > 1e-9 else np.hypot(*(p - a).T)
+    i = int(np.argmax(d))
+    if d[i] > eps:
+        return np.r_[rdp(p[:i + 1], eps)[:-1], rdp(p[i:], eps)]
+    return np.r_[[a], [b]]
+
+
+def rdp_closed(p, eps):
+    """닫힌 곡선 Douglas–Peucker — 가장 먼 두 점에서 나눠 각각."""
+    i = 0
+    j = int(np.argmax(np.hypot(*(p - p[0]).T)))
+    a = rdp(p[i:j + 1], eps)
+    b = rdp(np.r_[p[j:], p[:1]], eps)
+    return np.r_[a[:-1], b[:-1]]
+
+
 def load_old(name):
     p = os.path.join(BDIR, name)
     if not os.path.isfile(p):
@@ -71,6 +106,8 @@ def main():
     ap.add_argument('--name', default='')
     ap.add_argument('--close', type=float, default=0.25, help='지나간 줄 사이를 메우는 반경 [m]')
     ap.add_argument('--rpm-moving', type=float, default=500.0)
+    ap.add_argument('--smooth', type=float, default=0.25, help='윤곽 매끄럽게: 둘레 따라 가우시안 σ [m] (0 = 격자 계단 그대로)')
+    ap.add_argument('--simplify', type=float, default=0.06, help='직선으로 깎기: 이보다 덜 벗어나는 점은 뺀다 [m]')
     a = ap.parse_args()
     font()
     d = np.genfromtxt(os.path.expanduser(a.log), delimiter=',', names=True)
@@ -130,6 +167,15 @@ def main():
     paths = cs.allsegs[0]
     plt.close('all')
     poly = max(paths, key=len)
+    raw = poly.copy()
+    if a.smooth > 0:
+        poly = smooth_closed(poly, a.smooth)
+    if a.simplify > 0:
+        poly = rdp_closed(poly, a.simplify)
+    # 얼마나 바깥으로 나갔나 (격자 영역 밖 거리)
+    out_d = ndimage.distance_transform_edt(~reg) * RES
+    outside = max(out_d[min(max(int((q[1] - y0) / RES), 0), H - 1), min(max(int((q[0] - x0) / RES), 0), W - 1)]
+                  for q in poly)
     area = reg.sum() * RES * RES
 
     # 끊긴 점이 영역 안 깊숙이 있나 (메우기가 끊김 구멍을 덮었는지)
@@ -147,7 +193,7 @@ def main():
     lim = [dict(x=round(float(q[0]), 3), y=round(float(q[1]), 3)) for q in exits]
     out = dict(name=name, mocap_limit_points=lim, coordinate_frame=dict(
         description=f'mocap 이 잘 잡힌 곳 (차 앞축 중심 기준) — {os.path.basename(a.log)} 수동 주행, '
-                    f'끊김 {len(exits)} 번, 메움 {a.close} m. 가구로 못 간 곳은 빠져 있다'),
+                    f'끊김 {len(exits)} 번, 메움 {a.close} m, 매끄럽게 σ {a.smooth} m · 깎기 {a.simplify} m. 가구로 못 간 곳은 빠져 있다'),
         boundary=dict(closed=True, num_vertices=len(poly),
                       vertices=[dict(id=i, x=round(float(p[0]), 3), y=round(float(p[1]), 3))
                                 for i, p in enumerate(poly)]))
@@ -161,7 +207,8 @@ def main():
         if o is not None:
             ax.plot(*np.r_[o, o[:1]].T, c=c, lw=1, ls='--', label=lab_)
     ax.plot(gx, gy, '.', ms=0.6, c='#3b7dd8', alpha=0.4, label='잘 잡힌 위치 (앞축)')
-    ax.plot(*np.r_[poly, poly[:1]].T, c='#1e8449', lw=2.2, label=f'새 경계 ({area:.1f} m²) — 여기까지만 가 봄')
+    ax.plot(*np.r_[raw, raw[:1]].T, c='#1e8449', lw=0.6, alpha=0.5, label='격자 윤곽 (깎기 전)')
+    ax.plot(*np.r_[poly, poly[:1]].T, c='#1e8449', lw=2.2, label=f'새 경계 ({area:.1f} m², 꼭짓점 {len(poly)}) — 여기까지만 가 봄')
     pm = np.r_[poly, poly[:1]]
     nm = np.r_[near, near[:1]]
     for i in range(len(poly)):
@@ -180,14 +227,14 @@ def main():
     ax.grid(alpha=0.3)
     ax.set_xlabel('x [m] (mocap)')
     ax.set_ylabel('y [m]')
-    ax.legend(loc='upper left', fontsize=8)
+    ax.legend(loc='lower left', fontsize=8, framealpha=0.9)
     ax.set_title(f'mocap 범위 — {os.path.basename(a.log)}\n'
                  f'x {poly[:, 0].min():.2f}~{poly[:, 0].max():.2f}, y {poly[:, 1].min():.2f}~{poly[:, 1].max():.2f}')
     fig.tight_layout()
     pp = os.path.join(BDIR, name + '.png')
     fig.savefig(pp, dpi=110)
     print(f'잘 잡힌 행 {good.mean() * 100:.1f}%, 끊김 {len(exits)} 번, 버림 {len(drops)}, 영역 {area:.2f} m², '
-          f'꼭짓점 {len(poly)}, 안쪽 끊김 {len(deep)}, 경계 중 mocap 한계 {near.mean() * 100:.0f}%\n→ {jp}\n→ {pp}')
+          f'꼭짓점 {len(poly)} (격자 {len(raw)}), 영역 밖으로 최대 {outside:.2f} m, 안쪽 끊김 {len(deep)}, 경계 중 mocap 한계 {near.mean() * 100:.0f}%\n→ {jp}\n→ {pp}')
 
 
 if __name__ == '__main__':
