@@ -4,6 +4,11 @@ trcbf.launch.py — TRCBF 실차 실험 (mocap 정답 + 주입 noise).
 
   ros2 launch trcbf_ros trcbf.launch.py [method:=trcbf|nominal|none|ball|mrcbf] [margin:=false]
                                         [noise:=iso|aniso] [seed:=0] [tag:=S1] [max_time:=60] [bench:=true]
+                                        [v_dead:=0] [qv:=false]
+
+  기본값 = config/trcbf.yaml 의 조합 C (k_alpha 1, 후진, 0.75 m/s, 데드밴드, Q(v)). A·B 와 끄는 법은 그 파일 머리말.
+    v_dead:=0     속도 데드밴드 끄기 (false 도 0, 숫자면 그 값 [m/s])
+    qv:=false     EKF process noise 를 11-30 의 상수 Q 로 (config/qv_off.yaml 을 trcbf.yaml 위에)
 
   띄우는 것: mlcs_mpc mocap_bridge (mocap.yaml 그대로) + wheel_odom (drive.sh 처럼, 이미 떠 있으면
   건너뛴다 — mocap.yaml vel_source sensor 의 자이로 r), trcbf_node, 조이스틱 (mlcs_mpc
@@ -69,6 +74,10 @@ def generate_launch_description():
         DeclareLaunchArgument('k_alpha', default_value=''),
         DeclareLaunchArgument('v_ref', default_value=''),
         DeclareLaunchArgument('lookahead', default_value='', description='pure pursuit L_d [m] (11-30 젯슨 제어판)'),
+        DeclareLaunchArgument('v_dead', default_value='',
+                              description='속도 데드밴드 [m/s]: 0 = 끔 (비우면 trcbf.yaml, 기본 0.105 켬)'),
+        DeclareLaunchArgument('qv', default_value='',
+                              description='false: Q(v) 끄고 11-30 상수 Q (config/qv_off.yaml). 비우거나 true 면 trcbf.yaml'),
         DeclareLaunchArgument('scenario', default_value='',
                               description='config/scenario_<이름>.yaml 을 trcbf.yaml 위에 (예: side1 = O자 직선, 경로 옆 0.4 m 장애물 1개)'),
         DeclareLaunchArgument('waypoints', default_value='', description='웨이포인트 CSV'),
@@ -122,9 +131,15 @@ def generate_launch_description():
             over['bench'] = truthy(arg('bench'))
         for name, conv in (('method', str), ('noise', str), ('waypoints', str), ('tag', str),
                            ('seed', int), ('k_alpha', float), ('v_ref', float), ('lookahead', float), ('max_time', float),
-                           ('obs_lateral', float), ('w_omega', float), ('gamma', float)):
+                           ('obs_lateral', float), ('w_omega', float), ('gamma', float),
+                           ('v_dead', lambda x: 0.0 if x.lower() in ('false', 'off', 'no') else float(x))):
             if arg(name):
                 over['waypoint_file' if name == 'waypoints' else name] = conv(arg(name))
+        method = over.get('method', _ros_params(trcbf_cfg)['method'])
+        if method == 'mrcbf' and not arg('v_dead'):
+            # 데드밴드는 QP 방법 (trcbf, ball, nominal) 에만 있다. trcbf.yaml 기본 (켬) 그대로 두면 노드가 Config 오류로 멈춘다
+            print('[trcbf.launch] method mrcbf: 속도 데드밴드 끔 (v_dead 0)')
+            over['v_dead'] = 0.0
         if arg('margin'):
             over['margin'] = truthy(arg('margin'))
         if arg('reverse'):
@@ -146,6 +161,11 @@ def generate_launch_description():
             if not os.path.isfile(sp):
                 raise RuntimeError(f'시나리오 파일이 없다: {sp} (config/scenario_<이름>.yaml, 새로 만들었으면 colcon build)')
             scen = [sp]
+        qv = arg('qv').lower()
+        if qv not in ('', 'true', 'false', '1', '0', 'yes', 'no'):
+            raise RuntimeError(f'qv:={arg("qv")} — true 또는 false')
+        if qv and not truthy(qv):     # Q(v) 끔: 시나리오 뒤, 명령줄 인자 앞에 덮어쓴다
+            scen.append(os.path.join(pkg, 'config', 'qv_off.yaml'))
         trcbf = Node(package='trcbf_ros', executable='trcbf_node', name='trcbf_node',
                      output='screen', parameters=[trcbf_cfg] + scen + [over])
         viz = Node(package='mlcs_mpc', executable='track_viz', name='track_viz', output='screen',
