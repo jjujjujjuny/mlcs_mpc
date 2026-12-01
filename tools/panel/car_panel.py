@@ -454,13 +454,14 @@ class Panel(QtWidgets.QWidget):
         self.tc_v.setRange(0.2, 1.5)
         self.tc_v.setSingleStep(0.25)
         self.tc_v.setDecimals(2)
-        self.tc_v.setValue(0.5)
-        self.tc_v.setToolTip('v_ref [m/s]. 상수 속도 PP 의 O자 한계 ≈ 1.5 (메인 PC 시뮬)')
+        self.tc_v.setValue(0.75)    # 12-01: trcbf.yaml 기본 조합 C (A·B 는 0.5)
+        self.tc_v.setToolTip('v_ref [m/s]. 상수 속도 PP 의 O자 한계 ≈ 1.5 (메인 PC 시뮬)\n'
+                             'TRCBF 조합 C = 0.75 (기본), A·B = 0.5')
         self.tc_l = QtWidgets.QDoubleSpinBox()
         self.tc_l.setRange(0.3, 2.0)
         self.tc_l.setSingleStep(0.05)
         self.tc_l.setDecimals(2)
-        self.tc_l.setValue(0.67)
+        self.tc_l.setValue(0.75)    # = 0.5 + 0.33·0.75
         self.tc_l.setToolTip('lookahead L_d [m]. v_ref 를 바꾸면 0.5 + 0.33·v_ref 로 다시 맞춘다 (그다음 손으로 바꿔도 된다)')
         self.tc_v.valueChanged.connect(lambda v: self.tc_l.setValue(round(0.5 + 0.33 * v, 2)))
         for c, (lab, w) in enumerate([('method', self.tc_method), ('v_ref', self.tc_v), ('lookahead', self.tc_l)]):

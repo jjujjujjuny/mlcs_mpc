@@ -1,0 +1,7 @@
+# Q(v) 끄기 = 11-30 실차의 상수 EKF process noise.  ./drive.sh trcbf qv:=false   (trcbf.yaml 위에 덮어쓴다)
+/**:
+  ros__parameters:
+    q_pos: 0.002
+    q_theta: 0.005
+    q_pos_v: 0.0
+    q_theta_v: 0.0

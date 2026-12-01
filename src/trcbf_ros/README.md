@@ -82,8 +82,22 @@ python3 -m pip install --user cvxpy clarabel "numpy<2"
 ## 설정 (`config/trcbf.yaml`)
 
 실행할 때 `이름:=값` 으로 덮어쓸 수 있는 것: `method`, `w_omega`, `reverse`, `gamma`, `v_ref`,
-`k_alpha`, `noise`, `seed`, `obs_lateral`, `max_time`, `tag`, `state_ref` (비우면 `mocap.yaml` 의
-`ref_point`). 나머지는 yaml 을 고친다.
+`lookahead`, `k_alpha`, `v_dead`, `qv`, `scenario`, `noise`, `seed`, `obs_lateral`, `max_time`, `tag`,
+`state_ref` (비우면 `mocap.yaml` 의 `ref_point`). 나머지는 yaml 을 고친다.
+
+**기본값은 조합 C** (2026-12-01): $k_\alpha$ 1, 후진, 0.75 m/s, `r_car` 0.32, 속도 비례 process noise
+$Q(v)$, 속도 데드밴드. 11-30 실차 로그 (바퀴가 명령을 0.2~0.4 s 늦게 따라감) 에 맞춘 트윈에서 고른 값이다
+(TRCBF 저장소 Lab Records `car_sim_study` v12). 다른 조합과 끄는 법:
+
+| 바꾸려면 | 인자 |
+|---|---|
+| A (0.5 m/s) | `v_ref:=0.5 lookahead:=0.67` |
+| B (0.5 m/s, 후진 끔) | `v_ref:=0.5 lookahead:=0.67 reverse:=false` |
+| 데드밴드 끄기 | `v_dead:=0` |
+| $Q(v)$ 끄기 (11-30 의 상수 $Q$) | `qv:=false` (`config/qv_off.yaml` 을 덮어쓴다) |
+
+예) `./drive.sh trcbf scenario:=side1 v_dead:=0 qv:=false`. 제어판은 `v_ref`, `lookahead` 를 늘 직접 넘기므로
+제어판 값 (기본 0.75 / 0.75) 이 yaml 보다 앞선다.
 
 | 키 | 값 | 뜻 |
 |---|---|---|
@@ -92,10 +106,14 @@ python3 -m pip install --user cvxpy clarabel "numpy<2"
 | `reverse` | true | 후진 허용. 전진 cone 과 후진 cone 에서 각각 풀고 비용이 작은 쪽을 쓴다. 길이 막힌 장면에 필요했다 |
 | `v_rev_max` | 0.5 | 후진 속도 상한 [m/s]. 실제 상한은 min(`v_rev_max`, `v_ref`) |
 | `gamma` | 0.99 | confidence level, $\eta_\gamma=\chi^2_{3,\gamma}$ = 11.34 (0.95 면 7.81) |
-| `v_ref` | 0.5 | pure pursuit 속도 [m/s]. 구동기 지연 (바퀴 0.4 s) 때문에 낮게 시작 |
+| `v_ref`, `lookahead` | 0.75, 0.75 | pure pursuit 속도 [m/s] 와 $L_d$ [m] ($L_d = 0.5 + 0.33\,v_{\rm ref}$) |
+| `k_alpha` | 1 | $\alpha(B)=k_\alpha B$. 11-30 실차는 10: obs1 에서 안전 원 안 10~17 cm 까지 들어가 멈췄다 |
+| `r_car` | 0.32 | control point 중심으로 차체를 덮는 원 [m] (최소 0.31). 11-30 은 0.35 |
+| `q_pos`, `q_theta`, `q_pos_v`, `q_theta_v` | 0.0002, 0.0005, 0.008, 0.02 | $Q(v)=\mathrm{diag}(q_{\rm pos},q_{\rm pos},q_\theta)+|v|\,\mathrm{diag}(q_{{\rm pos},v},q_{{\rm pos},v},q_{\theta,v})$. 0.75 m/s 에서 11-30 상수 $Q$ (0.002, 0.005) 의 3.1 배, 서 있으면 0.1 배 |
+| `v_dead` | 0.105 | 속도 데드밴드 [m/s]: QP 가 $v=0$ 또는 $|v|\ge v_{\rm dead}$ 만 고른다 (VESC `s_pid_min_erpm` 500 / 4781.5). 0 = 끔 |
 
-`w_omega`, `reverse`, `gamma`, `v_ref` 값은 TRCBF 저장소의 시뮬 (직선 경로 sweep, 2026-11-26~27) 에서
-정했다. 코드의 `Config` 기본값은 예전 동작 (weight 1, 전진만, γ 0.95, 1 m/s) 그대로다 — 시뮬 스크립트가
+`w_omega`, `reverse`, `gamma` 값은 TRCBF 저장소의 시뮬 (직선 경로 sweep, 2026-11-26~27) 에서, 나머지는
+2026-12-01 실차 맞춤 트윈에서 정했다. 코드의 `Config` 기본값은 예전 동작 (weight 1, 전진만, γ 0.95, 1 m/s) 그대로다 — 시뮬 스크립트가
 그 기본값에 기대기 때문이다. 실차와 `core/sim.py` 는 yaml 값을 쓴다.
 
 **후진**: `/drive` 에 음수 속도가 나간다 (연구실 조이스틱의 RB+RT 후진과 같은 경로). 처음에는 거치대
@@ -136,7 +154,7 @@ Ctrl+C (0.3 s 동안 speed=0 을 보내고 내린다). 하드웨어 킬스위치
 | `delta_des, ud_*, u_*` | pure pursuit 조향각, 조향 한계 안으로 자른 $u_{\mathrm{des}}$, 걸러진 입력 |
 | `delta, steer_cmd, speed_cmd` | 실제 조향각, 서보 명령, 속도 명령 |
 | `feasible, n_active, solve_ms` | QP (MR-CBF 는 SOCP) |
-| `cone` | 고른 입력 cone: 1 전진, −1 후진, 0 infeasible |
+| `cone` | 고른 입력 cone: 1 전진, −1 후진, 2 정지 (데드밴드 `v_dead` > 0 일 때의 u = 0), 0 infeasible |
 | `h{j}` | 장애물 j 의 실제 barrier (정답 기준, 음수면 충돌) |
 | `B{j}` | robust 값 $B(\hat x, P)$ — 모든 method 에서 같은 정의 |
 | `Bc{j}` | filter 가 지킨 값: trcbf 는 $B(\hat x, cP)$, nominal 은 $h(\hat x)$, none 은 nan |
@@ -161,6 +179,8 @@ cd src/trcbf_ros && python3 -m trcbf_ros.core.sim --path ../mlcs_mpc/waypoints/1
 지연 처리를 정하기 전까지는 **경로를 막지 않는 장면** (기본 배치, `obs_lateral` 0.5) 으로 시작할 것.
 이 숫자와 `core/sim.py` 의 지연 값 (바퀴 0.4 s, 조향 0.13 s) 은 11-24 스냅샷 기준이다. 11-30 VESC 설정
 (speed PID 상향) 뒤 땅 위 바퀴 τ 는 0.15 s 다 (mlcs_mpc `race.yaml`). 아직 반영하지 않았다.
+2026-12-01: 11-30 TRCBF 실차 로그로 맞추면 바퀴 τ 는 0.2~0.4 s (중앙값 0.3 s) 다. 기본값 (조합 C) 은 이 값에
+맞춘 트윈에서 골랐다.
 
 **infeasible 로 오래 멈춤** (2026-11-30 시뮬, yaml 설정, 기본 배치, 6 run × 25 s): 6 run 중 5 run (지연
 켜면 6 run) 에서 infeasible 이 25 주기 이상 이어진다. 노드는 이때 run 을 끝낸다 (`max_infeasible_ticks`).
@@ -182,7 +202,8 @@ cd src/trcbf_ros && python3 -m trcbf_ros.core.sim --path ../mlcs_mpc/waypoints/1
 - **TRCBF 는 안전하지만 자주 멈춘다.** 장애물이 진행 방향 앞에 있으면 조향은 $B$ 에 $d$ 배로만
   들어가서 filter 는 사실상 감속만 쓴다. 정지 상태에서도 $\dot P=Q$ 가 $B$ 를 깎아서 QP 가
   infeasible 해진다. `v_min: 0`, `k_alpha: 10` 은 이것을 줄이려는 값이다 (`k_alpha: 1` 이나
-  `v_min: 0.2` 면 거의 항상 infeasible).
+  `v_min: 0.2` 면 거의 항상 infeasible). 예전 설정 (weight 1, 전진만) 의 이야기다. 지금 설정 (weight 0.1,
+  후진) 에서는 반대로 `k_alpha` 1 이 멈춤도 적고 안전하다 (위 '설정').
 - **margin $c(t)$ 를 켜면 대부분 멈춰 있다.** 측정 사이 0.1 s 에 $c$ 가 1→4 로 오르면서 $B$ 가
   $\dot c\,\partial B/\partial c$ 만큼 깎인다. 그래서 기본값은 `margin: false`. $\kappa_k$ 를 실제
   값으로 쓰면 (시뮬의 $P$ 로 약 0.3) $c_{\max}$ 가 4 에서 약 2.4 로 줄어든다.

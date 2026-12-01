@@ -63,6 +63,8 @@ class Config:
     v_max: float = 1.5
     reverse: bool = False              # also solve on the reverse cone -v_rev <= v <= 0 (filter.py)
     v_rev_max: float = 0.5             # reverse speed limit; the filter uses v_rev = min(v_rev_max, v_ref)
+    v_dead: float = 0.0                # speed deadband [m/s]: the VESC does not drive |v| < v_dead
+                                       # (s_pid_min_erpm / speed_to_erpm_gain); U = {0} U {|v| >= v_dead}
     # virtual obstacles in Frenet coordinates of the waypoint path [m] (core/frenet.py): s = arc
     # length from the first waypoint, d = lateral offset, + to the left of the driving direction.
     # Defaults: beside 1108_5_track_mocap.csv at 30/58/85 % of the lap, the path passing 3 cm
@@ -89,6 +91,14 @@ class Config:
     seed: int = 0                      # trial k uses seed + k
     q_pos: float = 0.002               # EKF process noise intensity [m^2/s]
     q_theta: float = 0.005             # [rad^2/s]
+    # speed part of the process noise: Q(v) = diag(q_pos, q_pos, q_theta) + |v| diag(q_pos_v, q_pos_v,
+    # q_theta_v), i.e. model error per metre driven (filter.py: still one linear row per cone)
+    q_pos_v: float = 0.0               # [m^2/s per m/s = m]
+    q_theta_v: float = 0.0             # [rad^2/m]
+    # eta = chi2_{eta_dof, gamma}: 3 = the whole pose; 2 = the position, enough because every
+    # barrier depends on p only (the minimum over the 3-D ellipsoid is the minimum over its
+    # position projection, whose chi2 has 2 degrees of freedom)
+    eta_dof: int = 3
     # nominal controller
     waypoint_file: str = ''
     lookahead: float = 0.6             # [m]
@@ -104,12 +114,26 @@ class Config:
             raise ValueError(f'need 0 <= v_min < v_max, got {self.v_min}, {self.v_max}')
         if not 0.0 < self.gamma < 1.0:
             raise ValueError(f'gamma must be in (0, 1), got {self.gamma}')
+        if self.eta_dof not in (2, 3):
+            raise ValueError(f'eta_dof must be 2 or 3, got {self.eta_dof}')
+        if self.eta_dof != N_STATE and self.margin and self.method == 'trcbf':
+            raise ValueError('margin (Corollary 2) is derived for eta_dof = 3')
+        if self.eta_dof != N_STATE and self.method == 'mrcbf':
+            raise ValueError('mrcbf bounds the error by the largest eigenvalue of the whole P: eta_dof = 3')
+        for name in ('q_pos', 'q_theta', 'q_pos_v', 'q_theta_v'):
+            v = getattr(self, name)
+            if not (math.isfinite(v) and v >= 0.0):
+                raise ValueError(f'{name} must be >= 0, got {v}')
         if not (math.isfinite(self.v_ref) and self.v_ref >= 0.0):
             raise ValueError(f'v_ref must be >= 0, got {self.v_ref}')
         if not (math.isfinite(self.w_omega) and self.w_omega > 0.0):
             raise ValueError(f'w_omega must be > 0, got {self.w_omega}')
         if not (math.isfinite(self.v_rev_max) and self.v_rev_max >= 0.0):
             raise ValueError(f'v_rev_max must be >= 0, got {self.v_rev_max}')
+        if not (math.isfinite(self.v_dead) and 0.0 <= self.v_dead < self.v_max):
+            raise ValueError(f'need 0 <= v_dead < v_max, got {self.v_dead}')
+        if self.v_dead > 0.0 and self.method == 'mrcbf':
+            raise ValueError('the speed deadband is implemented for the QP methods only')
         self.ticks_per_meas()
         self.obstacle_sd()
 
@@ -183,16 +207,18 @@ class TrcbfController:
         self.n_meas_ticks = cfg.ticks_per_meas()
         self.period = self.n_meas_ticks / cfg.control_rate
         use_margin = cfg.margin and cfg.method == 'trcbf'
-        self.margin = UpdateMargin(N_STATE, N_STATE, cfg.gamma, cfg.epsilon, cfg.kappa,
+        self.margin = UpdateMargin(int(cfg.eta_dof), N_STATE, cfg.gamma, cfg.epsilon, cfg.kappa,
                                    self.period, enabled=use_margin)
         self.eta = self.margin.eta
         self.Q = np.diag([cfg.q_pos, cfg.q_pos, cfg.q_theta])
+        self.Q_v = np.diag([cfg.q_pos_v, cfg.q_pos_v, cfg.q_theta_v])
         self.filter = SafetyFilter(self.obstacles, cfg.method, cfg.d, cfg.wheelbase,
                                    cfg.k_alpha, self.eta, cfg.v_min, cfg.v_max, self.delta_max,
-                                   w_omega=cfg.w_omega, reverse=cfg.reverse, v_rev=cfg.v_rev())
+                                   w_omega=cfg.w_omega, reverse=cfg.reverse, v_rev=cfg.v_rev(),
+                                   v_dead=cfg.v_dead)
         self.pursuit = PurePursuit(path_xy, cfg.wheelbase, cfg.d, cfg.lookahead, cfg.v_ref,
                                    self.delta_max)
-        self.ekf = PoseEKF(cfg.d, self.Q)
+        self.ekf = PoseEKF(cfg.d, self.Q, self.Q_v)
         self.meas = None
 
     @property
@@ -245,7 +271,7 @@ class TrcbfController:
         delta_des = omega_to_steer(u_nom[0], u_nom[1], cfg.wheelbase)
         v_des = min(max(float(u_nom[0]), cfg.v_min), cfg.v_max)
         u_des = np.array([v_des, steer_to_omega(v_des, min(max(delta_des, lo), hi), cfg.wheelbase)])
-        res = self.filter.solve(u_des, xhat, P, c, c_dot, self.Q, lo, hi)
+        res = self.filter.solve(u_des, xhat, P, c, c_dot, self.Q, lo, hi, self.Q_v)
         if self.filter.method == 'trcbf' and c == 1.0:
             B_P = [i.B for i in res.obstacles]
         else:
@@ -267,6 +293,7 @@ class TrcbfController:
         err = x_true - xhat
         err[2] = wrap(err[2])
         nees = float(err @ np.linalg.solve(P, err))
+        nees_pos = float(err[:2] @ np.linalg.solve(P[:2, :2], err[:2]))
         row = {
             't': t - self.t0, 'trial': self.trial, 'seed': cfg.seed + self.trial,
             'gt_x': x_true[0], 'gt_y': x_true[1], 'gt_th': x_true[2],
@@ -274,7 +301,8 @@ class TrcbfController:
             'xh_x': xhat[0], 'xh_y': xhat[1], 'xh_th': xhat[2],
             'P_xx': P[0, 0], 'P_xy': P[0, 1], 'P_xt': P[0, 2],
             'P_yy': P[1, 1], 'P_yt': P[1, 2], 'P_tt': P[2, 2],
-            'nees': nees, 'in_set': int(nees <= self.eta),
+            'nees': nees, 'nees_pos': nees_pos,
+            'in_set': int((nees if cfg.eta_dof == N_STATE else nees_pos) <= self.eta),
             'c': c, 'c_dot': c_dot,
             'delta_des': delta_des,
             'ud_v': u_des[0], 'ud_w': u_des[1], 'u_v': u_applied[0], 'u_w': u_applied[1],

@@ -18,7 +18,7 @@ PKG = os.path.dirname(HERE)
 sys.path.insert(0, PKG)
 
 from trcbf_ros.core import qp  # noqa: E402
-from trcbf_ros.core.controller import Config, load_config  # noqa: E402
+from trcbf_ros.core.controller import Config, TrcbfController, load_config  # noqa: E402
 from trcbf_ros.core.ekf import MeasurementSource, PoseEKF, meas_cov  # noqa: E402
 from trcbf_ros.core.filter import CONE_FORWARD, CONE_REVERSE, H_OBS, Obstacle, SafetyFilter  # noqa: E402
 from trcbf_ros.core.margin import UpdateMargin, chi2_cdf, chi2_ppf  # noqa: E402
@@ -127,6 +127,166 @@ def test_ball_row_is_dB_dt():
         fd = (ball_value(x + h * x_dot(x, u, 0.2), P + h * p_dot(x, P, u, Q, 0.2))
               - ball_value(x - h * x_dot(x, u, 0.2), P - h * p_dot(x, P, u, Q, 0.2))) / (2 * h)
         assert abs(fd - pred) <= 1e-6 * (1 + abs(fd)), (fd, pred)
+
+
+def test_speed_noise_rows_are_dB_dt():
+    """Q(v) = Q + |v| Q_v: on each cone, (a -/+ s_v e_v)^T u - b - k B = d/dt B along the EKF
+    prediction with that Q(v), for trcbf (with margin) and ball."""
+    rng = np.random.default_rng(23)
+    ob = Obstacle(0.0, 0.0, 0.47)
+    Q, Q_v = np.diag([2e-4, 2e-4, 5e-4]), np.diag([4e-3, 4e-3, 1e-2])
+    ft = SafetyFilter([ob], 'trcbf', 0.2, 0.33, 3.0, ETA3, 0.0, 1.5, 0.38)
+    fb = SafetyFilter([ob], 'ball', 0.2, 0.33, 3.0, ETA3, 0.0, 1.5, 0.38)
+
+    def ball_value(x, P):
+        return robust_value(x, np.linalg.eigvalsh(P[:2, :2])[-1] * np.eye(3), ob)
+
+    for _ in range(200):
+        x = np.array([rng.uniform(0.8, 2), rng.uniform(-1.5, 1.5), rng.uniform(-3, 3)])
+        P = rand_spd(rng)
+        u = np.array([rng.uniform(-0.5, 1.5), rng.uniform(-1, 1)])
+        sgn = 1.0 if u[0] >= 0 else -1.0
+        Qu = Q + abs(u[0]) * Q_v
+        c, c_dot = rng.uniform(1, 4), rng.uniform(0, 30)
+        h = 1e-6
+        A, b, infos = ft.trcbf_rows(x, P, c, c_dot, Q, Q_v)
+        assert infos[0].s_v >= 0.0
+        pred = (A[0][0] - sgn * infos[0].s_v) * u[0] + A[0][1] * u[1] - b[0] - 3.0 * infos[0].B
+
+        def at(s, x=x, P=P, u=u, c=c, c_dot=c_dot, Qu=Qu):
+            xs = x + s * x_dot(x, u, 0.2)
+            return robust_value(xs, (c + s * c_dot) * (P + s * p_dot(x, P, u, Qu, 0.2)), ob)
+
+        fd = (at(h) - at(-h)) / (2 * h)
+        assert abs(fd - pred) <= 1e-6 * (1 + abs(fd)), (fd, pred)
+        A, b, infos = fb.ball_rows(x, P, Q, Q_v)
+        pred = (A[0][0] - sgn * infos[0].s_v) * u[0] + A[0][1] * u[1] - b[0] - 3.0 * infos[0].B
+        fd = (ball_value(x + h * x_dot(x, u, 0.2), P + h * p_dot(x, P, u, Qu, 0.2))
+              - ball_value(x - h * x_dot(x, u, 0.2), P - h * p_dot(x, P, u, Qu, 0.2))) / (2 * h)
+        assert abs(fd - pred) <= 1e-6 * (1 + abs(fd)), (fd, pred)
+
+
+def test_speed_noise_solution_satisfies_cone_row():
+    """solve() with Q_v: the returned u satisfies the row of its own cone; Q_v = 0 changes nothing."""
+    rng = np.random.default_rng(29)
+    ob = Obstacle(0.0, 0.0, 0.47)
+    Q, Q_v = np.diag([2e-4, 2e-4, 5e-4]), np.diag([4e-3, 4e-3, 1e-2])
+    for meth in ('trcbf', 'ball'):
+        f = SafetyFilter([ob], meth, 0.2, 0.33, 1.0, ETA3, 0.0, 1.5, 0.38, w_omega=0.1,
+                         reverse=True, v_rev=0.5)
+        n_rev = 0
+        for _ in range(300):
+            x = np.array([rng.uniform(0.5, 1.2), rng.uniform(-0.6, 0.6), rng.uniform(-3, 3)])
+            P = rand_spd(rng, 0.03)
+            u_des = np.array([rng.uniform(0.2, 1.0), rng.uniform(-1, 1)])
+            r0 = f.solve(u_des, x, P, Q=Q)
+            r0z = f.solve(u_des, x, P, Q=Q, Q_v=np.zeros((3, 3)))
+            assert r0.feasible == r0z.feasible and np.array_equal(r0.u, r0z.u)
+            res = f.solve(u_des, x, P, Q=Q, Q_v=Q_v)
+            if not res.feasible:
+                continue
+            A, b, infos = (f.trcbf_rows(x, P, 1.0, 0.0, Q, Q_v) if meth == 'trcbf'
+                           else f.ball_rows(x, P, Q, Q_v))
+            sgn = 1.0 if res.cone == CONE_FORWARD else -1.0
+            n_rev += res.cone == CONE_REVERSE
+            lhs = (A[0][0] - sgn * infos[0].s_v) * res.u[0] + A[0][1] * res.u[1]
+            assert lhs >= b[0] - 1e-7, (meth, lhs, b[0])
+        assert n_rev > 0, meth                 # the reverse cone was exercised
+
+
+def test_ekf_speed_noise():
+    """PoseEKF with Q_v: P grows by Q + |v| Q_v (forward and reverse alike); Q_v = 0 is the old EKF."""
+    Q, Q_v = np.diag([1e-4, 1e-4, 2e-4]), np.diag([3e-3, 3e-3, 6e-3])
+    for v in (0.0, 0.6, -0.6):
+        a, b0 = PoseEKF(0.2, Q, Q_v), PoseEKF(0.2, Q + abs(v) * Q_v)
+        for e in (a, b0):
+            e.reset([0.3, -0.2, 0.4], np.diag([1e-3, 2e-3, 3e-3]))
+            e.predict([v, 0.3], 0.1)
+        assert np.allclose(a.P, b0.P, atol=1e-15) and np.allclose(a.xhat, b0.xhat, atol=1e-15)
+    a, b0 = PoseEKF(0.2, Q), PoseEKF(0.2, Q, np.zeros((3, 3)))
+    for e in (a, b0):
+        e.reset([0.0, 0.0, 0.0], np.eye(3) * 1e-3)
+        e.predict([0.5, 0.2], 0.1)
+    assert np.array_equal(a.P, b0.P)
+
+
+def test_eta_dof():
+    """eta_dof 2 gives chi2_{2,gamma}; with margin it is refused; bad q values are refused."""
+    from dataclasses import replace
+    path = load_path(TRACK)
+    c2 = TrcbfController(Config(eta_dof=2, gamma=0.99), path)
+    assert abs(c2.eta - 9.21034037197618) < 1e-9
+    assert abs(TrcbfController(Config(gamma=0.99), path).eta - chi2_ppf(3, 0.99)) < 1e-12
+    for bad in (dict(eta_dof=1), dict(eta_dof=2, margin=True), dict(eta_dof=2, method='mrcbf'),
+                dict(q_pos_v=-1e-3)):
+        try:
+            replace(Config(), **bad).validate()
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+
+
+def test_deadband_input_set():
+    """v_dead > 0: u is 0 or |v| >= v_dead, satisfies its cone's rows, and is no worse than any
+    feasible point of a grid over U = {0} U cones; a row that allows only 0 < v < v_dead gives the stop."""
+    from trcbf_ros.core.filter import CONE_STOP
+    VD = 0.105
+    rng = np.random.default_rng(31)
+    ob = Obstacle(0.0, 0.0, 0.47)
+    Q, Q_v = np.diag([1e-4, 1e-4, 2.5e-4]), np.diag([4e-3, 4e-3, 1e-2])
+    f = SafetyFilter([ob], 'trcbf', 0.2, 0.33, 1.0, ETA3, 0.0, 1.5, 0.38, w_omega=0.1,
+                     reverse=True, v_rev=0.5, v_dead=VD)
+    vs = np.r_[np.linspace(-0.5, -VD, 40), 0.0, np.linspace(VD, 1.5, 120)]
+    seen = set()
+    for _ in range(300):
+        x = np.array([rng.uniform(0.5, 1.2), rng.uniform(-0.6, 0.6), rng.uniform(-3, 3)])
+        P = rand_spd(rng, 0.03)
+        u_des = np.array([rng.uniform(0.2, 1.0), rng.uniform(-1, 1)])
+        res = f.solve(u_des, x, P, Q=Q, Q_v=Q_v)
+        A, b, infos = f.trcbf_rows(x, P, 1.0, 0.0, Q, Q_v)
+
+        def ok(u):
+            if u[0] == 0.0:
+                return u[1] == 0.0 and b[0] <= 0.0
+            fwd = u[0] > 0
+            sgn = 1.0 if fwd else -1.0
+            if (A[0][0] - sgn * infos[0].s_v) * u[0] + A[0][1] * u[1] < b[0] - 1e-7:
+                return False
+            A_in, b_in = f.input_rows(forward=fwd)
+            return all(np.dot(a, u) >= bb - 1e-9 for a, bb in zip(A_in, b_in))
+
+        def cost(u):
+            return (u[0] - u_des[0]) ** 2 + 0.1 * (u[1] - u_des[1]) ** 2
+
+        best = math.inf
+        for v in vs:
+            wmax = abs(v) * math.tan(0.38) / 0.33
+            for w in np.linspace(-wmax, wmax, 41) if v != 0.0 else [0.0]:
+                if ok((v, w)):
+                    best = min(best, cost((v, w)))
+        if not res.feasible:
+            assert best == math.inf
+            continue
+        seen.add(res.cone)
+        assert res.u[0] == 0.0 or abs(res.u[0]) >= VD - 1e-9, res.u
+        assert (res.cone == CONE_STOP) == (res.u[0] == 0.0 and res.u[1] == 0.0)
+        assert ok(res.u), res.u
+        assert cost(res.u) <= best + 1e-9
+    assert {CONE_FORWARD, CONE_REVERSE, CONE_STOP} <= seen, seen
+    g = SafetyFilter([], 'none', 0.2, 0.33, 1.0, ETA3, 0.0, 1.5, 0.38, reverse=True, v_rev=0.5)
+    u0, *_ = g.project([0.5, 0.0], [[-1.0, 0.0]], [-0.05])               # v <= 0.05
+    assert abs(u0[0] - 0.05) < 1e-12
+    gd = SafetyFilter([], 'none', 0.2, 0.33, 1.0, ETA3, 0.0, 1.5, 0.38, reverse=True, v_rev=0.5,
+                      v_dead=VD)
+    u1, ok1, _, cone = gd.project([0.5, 0.0], [[-1.0, 0.0]], [-0.05])
+    assert ok1 and cone == CONE_STOP and not np.any(u1)
+    for bad in (dict(v_dead=1.5), dict(v_dead=0.1, method='mrcbf'), dict(v_dead=-0.1)):
+        try:
+            from dataclasses import replace
+            replace(Config(), **bad).validate()
+        except ValueError:
+            continue
+        raise AssertionError(bad)
 
 
 def test_every_filter_satisfies_its_constraints():
@@ -475,8 +635,11 @@ def test_closed_loop_smoke():
 
 
 def test_closed_loop_blocked_path_with_reverse():
-    """Car settings of the yaml, obstacles on the path (obs_lateral 0), deterministic plant: trcbf and
-    ball stay safe, and the filter uses the reverse cone. mrcbf: one short run and its solve time."""
+    """Obstacles on the path (obs_lateral 0), deterministic plant. Car settings of the yaml (preset C,
+    k_alpha 1, deadband, Q(v)) and the 11-30 settings (k_alpha 10, no deadband, constant Q): trcbf and
+    ball stay safe; with the 11-30 settings the filter uses the reverse cone (preset C slows down far
+    from the obstacle and does not need to back up). mrcbf (no deadband): one short run and its solve
+    time."""
     if not os.path.isfile(TRACK):
         print('  (skip: mlcs_mpc waypoints not found)')
         return
@@ -489,16 +652,19 @@ def test_closed_loop_blocked_path_with_reverse():
 
     from trcbf_ros.core.sim import simulate, summarize
     path = load_path(TRACK)
+    old = replace(base, k_alpha=10.0, v_dead=0.0, r_car=0.35, v_ref=0.5, lookahead=0.67,
+                  q_pos=0.002, q_theta=0.005, q_pos_v=0.0, q_theta_v=0.0)
     for meth in ('trcbf', 'ball'):
-        rows = simulate(replace(base, method=meth), path, 0, 25.0, process_noise=False)
-        s = summarize(rows, len(base.obs_s))
-        assert not s['unsafe'], (meth, s)
+        for cfg in (base, old):
+            rows = simulate(replace(cfg, method=meth), path, 0, 25.0, process_noise=False)
+            s = summarize(rows, len(base.obs_s))
+            assert not s['unsafe'], (meth, cfg.k_alpha, s)
         assert any(r['cone'] == CONE_REVERSE for r in rows), meth
     import importlib.util
     if importlib.util.find_spec('cvxpy') is None:
         print('  (mrcbf skipped: cvxpy not installed)')
         return
-    rows = simulate(replace(base, method='mrcbf'), path, 0, 6.0, process_noise=False)
+    rows = simulate(replace(base, method='mrcbf', v_dead=0.0), path, 0, 6.0, process_noise=False)
     s = summarize(rows, len(base.obs_s))
     g = np.array([[r['gt_x'], r['gt_y']] for r in rows])
     assert not s['unsafe'], s
