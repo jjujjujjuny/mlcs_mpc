@@ -26,7 +26,7 @@ from dataclasses import dataclass, field, fields, replace
 import numpy as np
 
 from trcbf_ros.core.ekf import MeasurementSource, PoseEKF
-from trcbf_ros.core.filter import METHODS, Obstacle, SafetyFilter
+from trcbf_ros.core.filter import ALPHA_FORMS, METHODS, Obstacle, SafetyFilter
 from trcbf_ros.core.frenet import ClosedPath
 from trcbf_ros.core.margin import UpdateMargin
 from trcbf_ros.core.model import N_STATE, omega_to_steer, rear_to_point, steer_to_omega, wrap
@@ -81,7 +81,9 @@ class Config:
     gamma: float = 0.95
     epsilon: float = 0.05
     kappa: float = 1.0                 # bound on kappa_k (Remark 2)
-    k_alpha: float = 10.0              # alpha(B) = k_alpha B [1/s]
+    k_alpha: float = 10.0              # alpha(B) = k_alpha B [1/s] (linear), its slope at B = 0 otherwise
+    alpha_form: str = 'linear'         # linear | sat | sqrt (core/filter.py): the shape of alpha(B)
+    alpha_a: float = 0.0               # sat: limit of alpha far away [m^2/s]; sqrt: alpha ~ alpha_a sqrt(B) [m/s]
     # measurements (degraded mocap) and EKF
     noise: str = 'iso'                 # iso | aniso
     sigma_p: float = 0.05              # [m]
@@ -134,6 +136,12 @@ class Config:
             raise ValueError(f'need 0 <= v_dead < v_max, got {self.v_dead}')
         if self.v_dead > 0.0 and self.method == 'mrcbf':
             raise ValueError('the speed deadband is implemented for the QP methods only')
+        if self.alpha_form not in ALPHA_FORMS:
+            raise ValueError(f'alpha_form must be one of {ALPHA_FORMS}, got {self.alpha_form!r}')
+        if self.alpha_form != 'linear' and not (math.isfinite(self.alpha_a) and self.alpha_a > 0.0):
+            raise ValueError(f'alpha_form {self.alpha_form!r} needs alpha_a > 0, got {self.alpha_a}')
+        if self.alpha_form != 'linear' and self.method == 'mrcbf':
+            raise ValueError('mrcbf is implemented for the linear alpha only')
         self.ticks_per_meas()
         self.obstacle_sd()
 
@@ -215,7 +223,8 @@ class TrcbfController:
         self.filter = SafetyFilter(self.obstacles, cfg.method, cfg.d, cfg.wheelbase,
                                    cfg.k_alpha, self.eta, cfg.v_min, cfg.v_max, self.delta_max,
                                    w_omega=cfg.w_omega, reverse=cfg.reverse, v_rev=cfg.v_rev(),
-                                   v_dead=cfg.v_dead)
+                                   v_dead=cfg.v_dead, alpha_form=cfg.alpha_form,
+                                   alpha_a=cfg.alpha_a)
         self.pursuit = PurePursuit(path_xy, cfg.wheelbase, cfg.d, cfg.lookahead, cfg.v_ref,
                                    self.delta_max)
         self.ekf = PoseEKF(cfg.d, self.Q, self.Q_v)

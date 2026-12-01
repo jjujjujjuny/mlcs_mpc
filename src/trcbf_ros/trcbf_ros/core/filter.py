@@ -9,8 +9,16 @@ TRCBF row for the certificate on (xhat, c P) (Theorem 1 with Corollary 2's margi
     x* = xhat + e*,  grad = nabla h(x*) = (2(p* - c_j), 0),  P_c = c P,  w = P_c^{-1} e*
     P_c_dot = c_dot P + c (Q + sum_i u_i (D_i P + P D_i^T))
     a_i = grad^T g_i(xhat) - lam* w^T [c (D_i P + P D_i^T)] w
-    b   = lam* w^T [c_dot P + c Q] w - k_alpha B,      row:  a^T u >= b
-    (a^T u - b - k_alpha B is the derivative of B(xhat, c P) along the observer; test_core checks it.)
+    b   = lam* w^T [c_dot P + c Q] w - alpha(B),       row:  a^T u >= b
+    (a^T u - b - alpha(B) is the derivative of B(xhat, c P) along the observer; test_core checks it.)
+
+alpha(B) (alpha_form; every form has slope k_alpha at B = 0 and is k_alpha B for B < 0):
+    'linear'  k_alpha B
+    'sat'     k_alpha B / (1 + k_alpha B / a)            = a B / (b + B), b = a / k_alpha; -> a far away
+    'sqrt'    k_alpha B / sqrt(1 + k_alpha^2 B / a^2)    -> a sqrt(B) far away: d sqrt(B)/dt >= -a/2,
+                                                           an approach-speed limit a/2 [m/s] far away
+with a = alpha_a. All three are extended class-K, so Theorem 1 holds unchanged (B enters the row as
+a number).
 
 Speed-dependent process noise (optional): Q(v) = Q + |v| Q_v (error grows with the distance driven).
 On each cone |v| is linear in u (v on the forward cone, -v on the reverse cone), so Q(v) keeps the
@@ -20,14 +28,14 @@ linear row per cone: with s_v = lam* c w^T Q_v w >= 0 (ObstacleInfo.s_v),
 
 Methods:
   'none'     only the input set (u_des clipped to U)
-  'nominal'  CBF at the estimate: a = R_d(thetahat)^T 2(phat - c_j), b = -k_alpha h_j(xhat)
+  'nominal'  CBF at the estimate: a = R_d(thetahat)^T 2(phat - c_j), b = -alpha(h_j(xhat))
   'trcbf'    the row above (margin on or off is decided by the caller through c, c_dot)
   'ball'     TRCBF-ball baseline: the TRCBF row with P replaced by the ball lam_1 I, lam_1 the largest
              eigenvalue of the position block P_pp (a heading variance [rad^2] never becomes a
              radius [m^2]). The row is dB/dt of the ball value with d lam_1/dt = v_1^T P_dot v_1
              (v_1 the top eigenvector of P_pp, zero heading component). No margin (c = 1).
   'mrcbf'    MR-CBF baseline: one second-order cone per obstacle (core/mrcbf.py, needs cvxpy and
-             Clarabel). No margin.
+             Clarabel). No margin. Linear alpha only (its Lipschitz bound is written for k_alpha h).
 
 Cost: (v - v_des)^2 + w_omega (omega - omega_des)^2 (steering cost weight w_omega; 1 = plain
 projection). The QP methods solve it exactly with qp.project after scaling the omega axis by
@@ -71,6 +79,7 @@ from trcbf_ros.core.trs import TRSWorkspace
 H_OBS = np.diag([2.0, 2.0, 0.0])
 CASE_CODE = {'interior': 0, 'regular': 1, 'hard': 2, 'hard_multi': 3, 'nominal': -1, 'mrcbf': -2}
 METHODS = ('none', 'nominal', 'trcbf', 'ball', 'mrcbf')
+ALPHA_FORMS = ('linear', 'sat', 'sqrt')
 N_INPUT_ROWS = 4
 CONE_FORWARD, CONE_REVERSE, CONE_NONE, CONE_STOP = 1, -1, 0, 2
 
@@ -104,9 +113,15 @@ class FilterResult:
 class SafetyFilter:
 
     def __init__(self, obstacles, method, d, L, k_alpha, eta, v_min, v_max, delta_max,
-                 w_omega=1.0, reverse=False, v_rev=0.0, v_dead=0.0):
+                 w_omega=1.0, reverse=False, v_rev=0.0, v_dead=0.0, alpha_form='linear', alpha_a=0.0):
         if method not in METHODS:
             raise ValueError(f'method must be one of {METHODS}, got {method!r}')
+        if alpha_form not in ALPHA_FORMS:
+            raise ValueError(f'alpha_form must be one of {ALPHA_FORMS}, got {alpha_form!r}')
+        if alpha_form != 'linear' and not (math.isfinite(alpha_a) and alpha_a > 0.0):
+            raise ValueError(f'alpha_form {alpha_form!r} needs alpha_a > 0, got {alpha_a}')
+        if alpha_form != 'linear' and method == 'mrcbf':
+            raise ValueError('mrcbf is implemented for the linear alpha only')
         if v_min < 0.0:
             raise ValueError('v_min must be >= 0 (reverse driving is the reverse cone)')
         if not (math.isfinite(w_omega) and w_omega > 0.0):
@@ -121,6 +136,7 @@ class SafetyFilter:
         self.method = method
         self.d, self.L = float(d), float(L)
         self.k_alpha, self.eta = float(k_alpha), float(eta)
+        self.alpha_form, self.alpha_a = alpha_form, float(alpha_a)
         self.v_min, self.v_max = float(v_min), float(v_max)
         self.delta_max = float(delta_max)
         self.w_omega, self.reverse, self.v_rev = float(w_omega), bool(reverse), float(v_rev)
@@ -133,6 +149,15 @@ class SafetyFilter:
             self._mr = MRCBF(len(self.obstacles), self.w_omega)
 
     # ------------------------------------------------------------------
+    def alpha(self, B):
+        """alpha(B) of the module docstring (extended class-K, slope k_alpha at 0)."""
+        kB = self.k_alpha * float(B)
+        if self.alpha_form == 'linear' or kB <= 0.0:
+            return kB
+        if self.alpha_form == 'sat':
+            return kB / (1.0 + kB / self.alpha_a)
+        return kB / math.sqrt(1.0 + kB * self.k_alpha / self.alpha_a ** 2)
+
     def input_rows(self, lo=None, hi=None, forward=True):
         """Rows A u >= b of the forward (or reverse) cone for the steering window [lo, hi]
         (default: the steering limit)."""
@@ -159,7 +184,7 @@ class SafetyFilter:
             dp = xhat[:2] - (ob.cx, ob.cy)
             h = float(dp @ dp - ob.rho ** 2)
             A.append(2.0 * dp @ G[:2, :])
-            b.append(-self.k_alpha * h)
+            b.append(-self.alpha(h))
             infos.append(ObstacleInfo(B=h, case=CASE_CODE['nominal'], x_star=xhat.copy()))
         return A, b, infos
 
@@ -195,7 +220,7 @@ class SafetyFilter:
             w = np.linalg.solve(Pc, e)
             a = np.array([grad @ G[:, i] - res.lam * (w @ Pdot_u[i] @ w) for i in range(2)])
             A.append(a)
-            b.append(res.lam * (w @ Pdot_0 @ w) - self.k_alpha * B)
+            b.append(res.lam * (w @ Pdot_0 @ w) - self.alpha(B))
             s_v = 0.0 if Q_v is None else float(res.lam * c * (w @ Q_v @ w))
             infos.append(ObstacleInfo(B=B, lam=res.lam, case=CASE_CODE.get(res.case, 9),
                                       x_star=x_star, s_v=s_v))
@@ -222,7 +247,7 @@ class SafetyFilter:
             grad = np.array([2.0 * (x_star[0] - ob.cx), 2.0 * (x_star[1] - ob.cy), 0.0])
             k = res.lam * float(res.e @ res.e) / lam1 ** 2
             A.append(np.array([grad @ G[:, i] - k * ldot_u[i] for i in range(2)]))
-            b.append(k * ldot_0 - self.k_alpha * B)
+            b.append(k * ldot_0 - self.alpha(B))
             infos.append(ObstacleInfo(B=B, lam=res.lam, case=CASE_CODE.get(res.case, 9),
                                       x_star=x_star, s_v=k * ldot_v))
         return A, b, infos

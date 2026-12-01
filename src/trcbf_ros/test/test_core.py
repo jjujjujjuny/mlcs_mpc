@@ -106,6 +106,43 @@ def test_trcbf_row_is_dB_dt():
         assert abs(fd - pred) <= 1e-6 * (1 + abs(fd)), (fd, pred)
 
 
+def test_alpha_forms():
+    """alpha(B): slope k_alpha at 0 and k_alpha B for B < 0 in every form; sat -> a and sqrt ->
+    a sqrt(B) far away; never above k_alpha B; the trcbf row carries alpha(B) (a^T u - b - alpha(B)
+    is the same dB/dt for every form)."""
+    k, a = 7.0, 2.0
+    lin = SafetyFilter([], 'trcbf', 0.2, 0.33, k, ETA3, 0.0, 1.5, 0.38)
+    sat = SafetyFilter([], 'trcbf', 0.2, 0.33, k, ETA3, 0.0, 1.5, 0.38, alpha_form='sat', alpha_a=a)
+    sq = SafetyFilter([], 'trcbf', 0.2, 0.33, k, ETA3, 0.0, 1.5, 0.38, alpha_form='sqrt', alpha_a=a)
+    for f in (sat, sq):
+        assert abs(f.alpha(1e-9) / 1e-9 - k) < 1e-5
+        assert f.alpha(-0.3) == lin.alpha(-0.3) == -0.3 * k
+        for B in (1e-3, 0.1, 1.0, 10.0):
+            assert 0.0 < f.alpha(B) <= k * B
+    assert abs(sat.alpha(1e6) - a) < 1e-3 * a
+    assert abs(sq.alpha(1e6) / (a * 1e3) - 1.0) < 1e-3
+    ob = Obstacle(0.0, 0.0, 0.47)
+    rng = np.random.default_rng(3)
+    Q = np.diag([2e-3, 2e-3, 5e-3])
+    for _ in range(50):
+        x = np.array([rng.uniform(0.8, 2), rng.uniform(-1.5, 1.5), rng.uniform(-3, 3)])
+        P = rand_spd(rng)
+        u = np.array([rng.uniform(0.0, 1.5), rng.uniform(-1, 1)])
+        ref = None
+        for f in (lin, sat, sq):
+            f.obstacles = [ob]
+            A, b, infos = f.trcbf_rows(x, P, 1.0, 0.0, Q)
+            d = A[0] @ u - b[0] - f.alpha(infos[0].B)
+            ref = d if ref is None else ref
+            assert abs(d - ref) <= 1e-9 * (1 + abs(ref))
+    for bad in (dict(alpha_form='sat'), dict(alpha_form='cubic', alpha_a=1.0)):
+        try:
+            SafetyFilter([], 'trcbf', 0.2, 0.33, k, ETA3, 0.0, 1.5, 0.38, **bad)
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+
+
 def test_ball_row_is_dB_dt():
     """TRCBF-ball: a^T u - b - k B = d/dt of the ball value B(xhat, lam_1(P_pp) I)."""
     rng = np.random.default_rng(17)

@@ -230,7 +230,8 @@ class TrcbfNode(Node):
         c = self.cfg
         self.get_logger().info(
             f'trcbf_node 시작 — method={c.method} margin={c.margin} noise={c.noise} '
-            f'seed={c.seed} k_alpha={c.k_alpha} gamma={c.gamma} w_omega={c.w_omega} '
+            f'seed={c.seed} k_alpha={c.k_alpha} alpha={c.alpha_form}'
+            f'{"" if c.alpha_form == "linear" else " (a=" + format(c.alpha_a, "g") + ")"} gamma={c.gamma} w_omega={c.w_omega} '
             f'v_ref={c.v_ref} 후진={"켬 (최대 " + format(c.v_rev(), "g") + " m/s)" if c.reverse else "끔"}, '
             f'장애물 {len(c.obs_s)}개 (obs_lateral={c.obs_lateral}), '
             f'{c.control_rate:.0f} Hz 제어 / {c.meas_rate:.0f} Hz 측정, '

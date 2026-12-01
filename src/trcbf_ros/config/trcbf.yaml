@@ -53,6 +53,8 @@
     epsilon: 0.05               # update 1회당 위반 확률 (margin=true 일 때)
     kappa: 1.0                  # κ_k 상한 (EKF 는 미리 모르므로 1)
     k_alpha: 1.0                # α(B) = k_alpha·B [1/s]. 11-30 은 10: 실차 obs1 에서 안전 원 안 10~17 cm 까지 들어가 멈췄다. 실차 맞춤 트윈에서 10 은 360 run 중 원 안 239 (1.0 m/s), 93 (0.5 m/s); 1 인 A·B·C (0.5, 0.75 m/s) 는 0
+    alpha_form: 'linear'        # α 모양: linear = k_alpha·B | sat = k_alpha·B/(1 + k_alpha·B/alpha_a) | sqrt = k_alpha·B/√(1 + k_alpha²·B/alpha_a²). 모두 B=0 기울기가 k_alpha
+    alpha_a: 0.0                # sat: 멀리서 α 의 상한 [m²/s] · sqrt: 멀리서 α ≈ alpha_a·√B, 즉 접근 속도 상한 alpha_a/2 [m/s]
 
     # ── 측정 (mocap + 주입 noise) 과 EKF ─────────────────────────────
     noise: 'iso'                # iso | aniso (차체 기준 앞뒤 sigma_par, 옆 sigma_perp)
