@@ -21,7 +21,8 @@
 #     logs                로그 파일들 tail -F (연결 하나로 계속)
 #     set <키> <값>       race.yaml 값 바꾸기 (map track v_max obstacles log loc_odom map_pin vel_source friction steer_plan_frac wall_margin wall_margin_inner steer_gain delay_comp act_delay)
 #     start bench|race|mapping|manual|pathrec
-#     start trcbf|trcbf_bench <method> <v_ref> <lookahead> [시나리오]   TRCBF / pure pursuit (drive.sh trcbf)
+#     start trcbf|trcbf_bench <method> <v_ref> <lookahead> [시나리오|-] [reverse:=… v_dead:=… qv:=… k_alpha:=…]
+#                                                                       TRCBF / pure pursuit (drive.sh trcbf)
 #     int                 tmux 'race' 에 Ctrl+C (drive.sh 가 정리하며 내린다)
 #     stop                drive.sh stop + tmux 세션 정리 (강제)
 #     savemap <이름>      맵핑 중 맵 저장 (백그라운드)
@@ -185,7 +186,26 @@ start)
         pathrec) cmd="./drive.sh pathrec" ;;
         trcbf|trcbf_bench)
             # start trcbf[_bench] <method> <v_ref> <lookahead>  (11-30 HAN 연구원님 TRCBF / pure pursuit)
-            tm="${3:-none}"; tv="${4:-0.5}"; tl="${5:-0.67}"; ts="${6:-}"
+            # 7번째부터 (12-01): reverse:=true|false v_dead:=<m/s> qv:=true|false k_alpha:=<1/s>. 시나리오 없으면 6번째에 '-'
+            tm="${3:-none}"; tv="${4:-0.5}"; tl="${5:-0.67}"; ts="${6:-}"; [ "$ts" = - ] && ts=""
+            tx=""; tt=""
+            for a in "${@:7}"; do
+                case "$a" in
+                    reverse:=true|reverse:=false|qv:=true|qv:=false) ;;
+                    v_dead:=*|k_alpha:=*)
+                        x="${a#*:=}"
+                        [[ "$x" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v x="$x" 'BEGIN{exit !(x <= 20)}' \
+                            || { echo "✗ $a (숫자)"; exit 1; } ;;
+                    *) echo "✗ trcbf 인자: $a (reverse qv v_dead k_alpha 만)"; exit 1 ;;
+                esac
+                tx="$tx $a"
+                case "$a" in        # 로그 tag 에 기본 (조합 C) 과 다른 것만
+                    reverse:=false) tt="${tt}_norev" ;;
+                    qv:=false)      tt="${tt}_noqv" ;;
+                    v_dead:=0|v_dead:=0.0*) [[ "${a#*:=}" =~ ^0(\.0*)?$ ]] && tt="${tt}_nodb" ;;
+                    k_alpha:=*)     [[ "${a#*:=}" =~ ^1(\.0*)?$ ]] || tt="${tt}_ka${a#*:=}" ;;
+                esac
+            done
             [[ "$ts" =~ ^[a-z0-9_]*$ ]] || { echo "✗ scenario: $ts"; exit 1; }
             [ -z "$ts" ] || [ -f "$ROOT/src/trcbf_ros/config/scenario_$ts.yaml" ] || { echo "✗ 시나리오 파일 없음: scenario_$ts.yaml"; exit 1; }
             [[ "$tm" =~ ^(none|nominal|trcbf|ball|mrcbf)$ ]] || { echo "✗ method: $tm"; exit 1; }
@@ -193,8 +213,9 @@ start)
                 || { echo "✗ v_ref (0.2~1.5): $tv"; exit 1; }
             [[ "$tl" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v x="$tl" 'BEGIN{exit !(x >= 0.3 && x <= 2.0)}' \
                 || { echo "✗ lookahead (0.3~2.0): $tl"; exit 1; }
-            cmd="./drive.sh trcbf method:=$tm v_ref:=$tv lookahead:=$tl tag:=${ts:+${ts}_}${tm}_v${tv}_L${tl}"
+            cmd="./drive.sh trcbf method:=$tm v_ref:=$tv lookahead:=$tl tag:=${ts:+${ts}_}${tm}_v${tv}_L${tl}${tt}"
             [ -n "$ts" ] && cmd="$cmd scenario:=$ts"
+            cmd="$cmd$tx"
             [ "$what" = trcbf_bench ] && cmd="$cmd bench:=true" ;;
         *) echo "✗ start bench|race|mapping|manual|pathrec|trcbf|trcbf_bench"; exit 1 ;;
     esac

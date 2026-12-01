@@ -474,23 +474,98 @@ class Panel(QtWidgets.QWidget):
                                 'method none 이면 장애물은 RViz 에만 보이고 피하지 않는다')
         g.addWidget(QtWidgets.QLabel('장애물'), 1, 0)
         g.addWidget(self.tc_scen, 1, 1, 1, 5)
+        # 12-01: TRCBF 조합 (src/trcbf_ros/config/trcbf.yaml 머리말). 늘 네 값을 다 넘긴다 → trcbf.yaml 기본이 바뀌어도 고른 그대로
+        self.tc_combo = nofocus(QtWidgets.QComboBox())
+        for lab, key in [('C — 0.75 m/s, 후진, 데드밴드, Q(v), k_alpha 1 (기본)', 'C'),
+                         ('A — 0.5 m/s, 후진, 데드밴드, Q(v), k_alpha 1', 'A'),
+                         ('B — 0.5 m/s, 후진 끔, 데드밴드, Q(v), k_alpha 1', 'B'),
+                         ('11-30 — 0.5 m/s, 후진, 데드밴드 끔, 상수 Q, k_alpha 10 (r_car 는 0.32)', '1130'),
+                         ('직접 (아래 칸을 손으로 바꿈)', '')]:
+            self.tc_combo.addItem(lab, key)
+        self.tc_combo.setToolTip('조합을 고르면 v_ref·lookahead 와 아래 칸을 채운다. 그다음 손으로 바꾸면 "직접"\n'
+                                 '11-30 의 r_car 0.35 는 launch 인자가 없어 여기서는 0.32 (trcbf.yaml) 그대로')
+        self.tc_rev = QtWidgets.QCheckBox('후진')
+        self.tc_rev.setToolTip('reverse:= — 길이 막히면 후진 cone 도 푼다')
+        self.tc_db = QtWidgets.QCheckBox('데드밴드 0.105')
+        self.tc_db.setToolTip('v_dead:=0.105 / 0 — VESC 가 못 돌리는 0 < |v| < 0.105 m/s 를 QP 가 안 고른다\n'
+                              'mrcbf 는 데드밴드가 없어 자동으로 끈다')
+        self.tc_qv = QtWidgets.QCheckBox('Q(v)')
+        self.tc_qv.setToolTip('qv:=true / false — EKF process noise 를 속도 비례로 (끄면 11-30 상수 Q, config/qv_off.yaml)')
+        self.tc_ka = QtWidgets.QDoubleSpinBox()
+        self.tc_ka.setRange(0.5, 20.0)
+        self.tc_ka.setSingleStep(0.5)
+        self.tc_ka.setDecimals(1)
+        self.tc_ka.setToolTip('k_alpha:= — α(B) = k_alpha·B [1/s]. 12-01 기본 1, 11-30 은 10')
+        g.addWidget(QtWidgets.QLabel('조합'), 2, 0)
+        g.addWidget(self.tc_combo, 2, 1, 1, 5)
+        opt = QtWidgets.QHBoxLayout()
+        for w in (self.tc_rev, self.tc_db, self.tc_qv):
+            opt.addWidget(w)
+        opt.addWidget(QtWidgets.QLabel('k_alpha'))
+        opt.addWidget(self.tc_ka)
+        opt.addStretch(1)
+        g.addLayout(opt, 3, 0, 1, 6)
+        self._tc_setting = False
+        self.tc_combo.currentIndexChanged.connect(self._tc_apply_combo)
+        for w in (self.tc_rev, self.tc_db, self.tc_qv):
+            w.toggled.connect(self._tc_manual)
+        self.tc_ka.valueChanged.connect(self._tc_manual)
+        self.tc_v.valueChanged.connect(self._tc_manual)
+        self.tc_method.currentTextChanged.connect(lambda m: self.tc_db.setEnabled(m != 'mrcbf'))
+        self._tc_apply_combo()
         self.b_tc_bench = self._btn('TRCBF bench', lambda: self.start_trcbf(True),
                                     tip='drive.sh trcbf bench:=true — 속도 0, 조향만 (거치대). 처음엔 이것부터')
         self.b_tc_run = self._btn('TRCBF 주행', lambda: self.start_trcbf(False), RED,
                                   tip='drive.sh trcbf — 실제 주행. 출발은 조이스틱 B (또는 위 "출발")\n'
                                       '정지는 START → "정지 (Ctrl+C)". 로그 ~/mlcs_data/trcbf/')
-        g.addWidget(self.b_tc_bench, 2, 0, 1, 3)
-        g.addWidget(self.b_tc_run, 2, 3, 1, 3)
+        g.addWidget(self.b_tc_bench, 4, 0, 1, 3)
+        g.addWidget(self.b_tc_run, 4, 3, 1, 3)
         return box
+
+    TC_COMBOS = {   # v_ref, 후진, 데드밴드, Q(v), k_alpha
+        'C': (0.75, True, True, True, 1.0),
+        'A': (0.5, True, True, True, 1.0),
+        'B': (0.5, False, True, True, 1.0),
+        '1130': (0.5, True, False, False, 10.0),
+    }
+
+    def _tc_apply_combo(self, *_):
+        c = self.TC_COMBOS.get(self.tc_combo.currentData())
+        if c is None:
+            return
+        self._tc_setting = True
+        v, rev, db, qv, ka = c
+        self.tc_v.setValue(v)           # lookahead 는 0.5 + 0.33·v 로 따라간다
+        self.tc_rev.setChecked(rev)
+        self.tc_db.setChecked(db)
+        self.tc_qv.setChecked(qv)
+        self.tc_ka.setValue(ka)
+        self._tc_setting = False
+
+    def _tc_manual(self, *_):
+        if not self._tc_setting:
+            self.tc_combo.blockSignals(True)
+            self.tc_combo.setCurrentIndex(self.tc_combo.count() - 1)    # 직접
+            self.tc_combo.blockSignals(False)
+
+    def _tc_opts(self, method):
+        o = [f'reverse:={str(self.tc_rev.isChecked()).lower()}',
+             f'qv:={str(self.tc_qv.isChecked()).lower()}',
+             f'k_alpha:={self.tc_ka.value():g}']
+        if method != 'mrcbf':           # mrcbf 는 launch 가 데드밴드를 끈다 (v_dead 를 주면 노드가 Config 오류)
+            o.append(f'v_dead:={0.105 if self.tc_db.isChecked() else 0}')
+        return o
 
     def start_trcbf(self, bench):
         m, v, l, sc = self.tc_method.currentText(), self.tc_v.value(), self.tc_l.value(), self.tc_scen.currentData()
-        if not bench and not self.ask(f'★ 실제로 달립니다 — TRCBF method {m}, v_ref {v:.2f}, lookahead {l:.2f}, 장애물 {sc or "기본"}\n\n'
+        opts = self._tc_opts(m)
+        if not bench and not self.ask(f'★ 실제로 달립니다 — TRCBF method {m}, v_ref {v:.2f}, lookahead {l:.2f}, 장애물 {sc or "기본"}\n'
+                                      f'{self.tc_combo.currentText()}\n{" ".join(opts)}\n\n'
                                       '트랙이 비었고, 조이스틱(LB·START)이 손에 있나요?\n출발은 조이스틱 B 또는 "출발".'):
             return
         if self.st.get('session') == '1' and self.st.get('mode') != 'ended':
             return self.warn('이미 실행 중인 것이 있어요. 먼저 정지하세요.')
-        self.remote(['start', 'trcbf_bench' if bench else 'trcbf', m, f'{v:.2f}', f'{l:.2f}'] + ([sc] if sc else []))
+        self.remote(['start', 'trcbf_bench' if bench else 'trcbf', m, f'{v:.2f}', f'{l:.2f}', sc or '-'] + opts)
         self.tabs.setCurrentWidget(self.logs['screen'])
 
     def _map_box(self):
