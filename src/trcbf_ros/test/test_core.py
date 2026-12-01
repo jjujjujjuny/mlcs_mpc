@@ -635,11 +635,11 @@ def test_closed_loop_smoke():
 
 
 def test_closed_loop_blocked_path_with_reverse():
-    """Obstacles on the path (obs_lateral 0), deterministic plant. Car settings of the yaml (preset C,
-    k_alpha 1, deadband, Q(v)) and the 11-30 settings (k_alpha 10, no deadband, constant Q): trcbf and
-    ball stay safe; with the 11-30 settings the filter uses the reverse cone (preset C slows down far
-    from the obstacle and does not need to back up). mrcbf (no deadband): one short run and its solve
-    time."""
+    """Obstacles on the path (obs_lateral 0), deterministic plant, trcbf and ball. Car settings of the
+    yaml (preset C: k_alpha 1, deadband, Q(v)): safe, and the car steers around the obstacles on the
+    forward cone and keeps going. The 11-30 settings (k_alpha 10, no deadband, constant Q): safe, and
+    the filter backs up (reverse cone) in front of the obstacle. mrcbf (no deadband): one short run and
+    its solve time."""
     if not os.path.isfile(TRACK):
         print('  (skip: mlcs_mpc waypoints not found)')
         return
@@ -655,11 +655,15 @@ def test_closed_loop_blocked_path_with_reverse():
     old = replace(base, k_alpha=10.0, v_dead=0.0, r_car=0.35, v_ref=0.5, lookahead=0.67,
                   q_pos=0.002, q_theta=0.005, q_pos_v=0.0, q_theta_v=0.0)
     for meth in ('trcbf', 'ball'):
-        for cfg in (base, old):
-            rows = simulate(replace(cfg, method=meth), path, 0, 25.0, process_noise=False)
-            s = summarize(rows, len(base.obs_s))
-            assert not s['unsafe'], (meth, cfg.k_alpha, s)
-        assert any(r['cone'] == CONE_REVERSE for r in rows), meth
+        rows = simulate(replace(base, method=meth), path, 0, 25.0, process_noise=False)
+        s = summarize(rows, len(base.obs_s))
+        g = np.array([[r['gt_x'], r['gt_y']] for r in rows])
+        assert not s['unsafe'], (meth, 'yaml', s)
+        assert float(np.sum(np.hypot(*np.diff(g, axis=0).T))) > 10.0, (meth, 'yaml: goes around')
+        rows = simulate(replace(old, method=meth), path, 0, 25.0, process_noise=False)
+        s = summarize(rows, len(base.obs_s))
+        assert not s['unsafe'], (meth, '11-30', s)
+        assert any(r['cone'] == CONE_REVERSE for r in rows), (meth, '11-30: backs up')
     import importlib.util
     if importlib.util.find_spec('cvxpy') is None:
         print('  (mrcbf skipped: cvxpy not installed)')

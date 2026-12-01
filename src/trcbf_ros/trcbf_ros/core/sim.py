@@ -1,9 +1,9 @@
 """Kinematic closed-loop simulation of TrcbfController (no ROS), for checks before the car.
 
 The plant is the rear-axle kinematic bicycle. With process_noise (default) the control-point pose
-gets white noise of intensity min(1, |v| / v_ref) Q per control step: the EKF model is exact at the
-reference speed and conservative when slower (a stopped car does not drift), so coverage is
-meaningful. With lag=(tau_v, tau_delta) the commanded speed and steering are followed through
+gets white noise of intensity min(1, |v| / v_ref) Q(v_ref) per control step, Q(v) = Q + |v| Q_v the
+EKF's process noise: the EKF model is exact at the reference speed and conservative at any other
+speed (a stopped car does not drift), so coverage is meaningful. With lag=(tau_v, tau_delta) the commanded speed and steering are followed through
 first-order lags, the values of the 11-24 mlcs_mpc snapshot (wheel_speed_tau 0.4 s,
 steering_tau 0.13 s; on the ground with the 11-30 VESC settings the wheel is 0.15 s, race.yaml); the EKF and the filter do not know about the lag (model error that only
 affects coverage).
@@ -42,7 +42,9 @@ def simulate(cfg, path_xy, trial, duration, lag=None, process_noise=True):
     """Return a list of log rows (one per control step)."""
     ctrl = TrcbfController(cfg, path_xy)
     rng = np.random.default_rng(PLANT_SEED + cfg.seed + trial)
-    w_std = np.sqrt(np.array([cfg.q_pos, cfg.q_pos, cfg.q_theta]) / cfg.control_rate)
+    q_ref = (np.array([cfg.q_pos, cfg.q_pos, cfg.q_theta])
+             + cfg.v_ref * np.array([cfg.q_pos_v, cfg.q_pos_v, cfg.q_theta_v]))   # Q(v_ref)
+    w_std = np.sqrt(q_ref / cfg.control_rate)
     L, dt = cfg.wheelbase, 1.0 / cfg.control_rate
     rear = start_pose(path_xy)                 # (x, y, yaw)
     v_act, delta_act = 0.0, 0.0
@@ -107,7 +109,7 @@ def main():
             ('trcbf c(t)', replace(base, method='trcbf', margin=True)),
             ('ball', replace(base, method='ball', margin=False))]
     if importlib.util.find_spec('cvxpy') is not None:
-        runs.append(('mrcbf', replace(base, method='mrcbf', margin=False)))
+        runs.append(('mrcbf', replace(base, method='mrcbf', margin=False, v_dead=0.0)))   # no deadband in mrcbf
     else:
         print('(mrcbf skipped: pip install cvxpy clarabel)')
     for name, cfg in runs:
