@@ -191,7 +191,9 @@ def main():
 
     name = a.name or 'mocap_' + os.path.basename(a.log)[6:14]
     lim = [dict(x=round(float(q[0]), 3), y=round(float(q[1]), 3)) for q in exits]
-    out = dict(name=name, mocap_limit_points=lim, coordinate_frame=dict(
+    pa = 0.5 * abs(np.dot(poly[:, 0], np.roll(poly[:, 1], -1)) - np.dot(poly[:, 1], np.roll(poly[:, 0], -1)))
+    out = dict(name=name, mocap_limit_points=lim, geometry=dict(area_m2=round(float(pa), 4)), coordinate_frame=dict(
+        unit='meter', point_reference='front_axle_center (/mpc/state)',
         description=f'mocap 이 잘 잡힌 곳 (차 앞축 중심 기준) — {os.path.basename(a.log)} 수동 주행, '
                     f'끊김 {len(exits)} 번, 메움 {a.close} m, 매끄럽게 σ {a.smooth} m · 깎기 {a.simplify} m. 가구로 못 간 곳은 빠져 있다'),
         boundary=dict(closed=True, num_vertices=len(poly),

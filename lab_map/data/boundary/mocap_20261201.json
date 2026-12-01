@@ -90,7 +90,12 @@
    "y": -2.596
   }
  ],
+ "geometry": {
+  "area_m2": 21.7975
+ },
  "coordinate_frame": {
+  "unit": "meter",
+  "point_reference": "front_axle_center (/mpc/state)",
   "description": "mocap 이 잘 잡힌 곳 (차 앞축 중심 기준) — drive_20261201_152550_pathrec.csv 수동 주행, 끊김 22 번, 메움 0.25 m, 매끄럽게 σ 0.25 m · 깎기 0.06 m. 가구로 못 간 곳은 빠져 있다"
  },
  "boundary": {

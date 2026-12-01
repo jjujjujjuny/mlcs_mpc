@@ -26,18 +26,32 @@ def curve(p):
     return X,Y,kap,sp
 p0=np.r_[px,py]
 X0,Y0,_,_=curve(p0)
-BX=(-2.15,2.02); BY=(-2.85,2.62)   # 중심선 상자 (차 중심 상자 x≤2.12,y≤2.72 에서 0.1 안쪽)
+# ★ 12-01: 상자 대신 mocap 경계 다각형 (기본 lab_map/data/boundary/mocap_20261201.json, --boundary 로 바꿈).
+#   11-30 megalab_wide 는 상자 x −2.15~2.02, y −2.85~2.62 로 만들었다 (git 0353b40).
+import json, os
+from matplotlib.path import Path as _MPath
+_BP = sys.argv[sys.argv.index('--boundary')+1] if '--boundary' in sys.argv else \
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'lab_map/data/boundary/mocap_20261201.json')
+BV = np.array([[q['x'], q['y']] for q in json.load(open(_BP))['boundary']['vertices']])
+_BPATH = _MPath(BV)
+CL_MARGIN = 0.10      # 중심선은 경계에서 이만큼 안쪽
+def signed_in(X, Y):
+    """경계까지 거리, 안쪽 +."""
+    P = np.c_[X, Y]; A = BV; B = np.roll(BV, -1, axis=0); AB = B - A
+    t = np.clip(((P[:, None, :] - A[None]) * AB[None]).sum(-1) / (AB ** 2).sum(-1)[None], 0, 1)
+    d = np.hypot(*(P[:, None, :] - (A[None] + t[..., None] * AB[None])).transpose(2, 0, 1)).min(1)
+    return np.where(_BPATH.contains_points(P), d, -d)
 def f(p):
     X,Y,kap,sp=curve(p)
     dev=np.mean((X-X0)**2+(Y-Y0)**2)
     kp=np.mean(np.maximum(np.abs(kap)-KMAX,0)**2)
-    bx=np.mean(np.maximum(BX[0]-X,0)**2+np.maximum(X-BX[1],0)**2+np.maximum(BY[0]-Y,0)**2+np.maximum(Y-BY[1],0)**2)
+    bx=np.mean(np.maximum(CL_MARGIN-signed_in(X,Y),0)**2)
     spd=np.var(sp/sp.mean())
     return dev+300*kp+3000*bx+0.01*spd
 r=minimize(f,p0,method='L-BFGS-B',options=dict(maxiter=4000,maxfun=400000))
 X,Y,kap,sp=curve(r.x)
 print(r.message, 'max|κ|',abs(kap).max().round(3),'R_min',(1/abs(kap).max()).round(3),'max dev',np.sqrt((X-X0)**2+(Y-Y0)**2).max().round(3),
-      'box',X.min().round(2),X.max().round(2),Y.min().round(2),Y.max().round(2),'len',(sp.mean()*2*np.pi).round(2))
+      '경계까지 최소',signed_in(X,Y).min().round(3),'len',(sp.mean()*2*np.pi).round(2))
 # 등간격 재샘플 0.1 m 로 저장
 s=np.r_[0,np.cumsum(np.hypot(np.diff(np.r_[X,X[0]]),np.diff(np.r_[Y,Y[0]])))]
 q=np.arange(0,s[-1],0.1)
@@ -46,7 +60,7 @@ np.savetxt(f'flat_{KMAX}.csv',np.c_[xs,ys],delimiter=',',header='x,y',fmt='%.4f'
 import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
 fig,ax=plt.subplots(1,2,figsize=(13,6))
 ax[0].plot(X0,Y0,'--',c='gray',label='before'); ax[0].plot(X,Y,label='after')
-ax[0].add_patch(plt.Rectangle((BX[0],BY[0]),BX[1]-BX[0],BY[1]-BY[0],fill=False,ls=':'))
+ax[0].plot(*np.r_[BV,BV[:1]].T,ls=':',c='k',lw=0.8)
 ax[0].axis('equal');ax[0].legend()
 _,_,k0,_=curve(p0)
 ax[1].plot(k0,c='gray');ax[1].plot(kap);ax[1].axhline(KMAX,ls=':');ax[1].axhline(-KMAX,ls=':')
@@ -83,7 +97,7 @@ if '--prep' in sys.argv:
         for j in range(len(xs)):
             for ww in np.arange(WMAX, 0.0, -0.01):
                 px, py = xs[j] + (ww - MRG) * nx[j], ys[j] + (ww - MRG) * ny[j]
-                if -2.20 <= px <= 2.12 and -2.90 <= py <= 2.72:
+                if _BPATH.contains_point((px, py)):
                     w[j] = ww; break
             w[j] = max(w[j], HW)
         n = 10      # ±0.5 m 최소 (부드럽게)

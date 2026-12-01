@@ -14,6 +14,7 @@ test_draw_track.py — draw_track.py 회귀 시험 (차·화면 불필요)
 
   아래 ①이 그 회귀를 잡는다. 나머지는 손으로 확인하기 번거로운 기하 검산이다.
 """
+import os
 import gc
 import math
 import sys
@@ -37,6 +38,7 @@ import draw_track as dt                                     # noqa: E402
 from draw_track import longest_run                          # noqa: E402
 
 FAIL = []
+OLD_BOUNDARY = os.path.join(dt.REPO, 'lab_map/data/boundary/map_boundary_data.json')
 
 
 def check(cond, name, detail=''):
@@ -46,7 +48,8 @@ def check(cond, name, detail=''):
 
 
 def args(**kw):
-    a = dict(name='_test', boundary=dt.BOUNDARY, half_width=0.25, spacing=0.05,
+    # 12-01: 시험은 예전 19각형 경계에 고정 (기본 경계가 측정값 mocap_20261201 로 바뀌어도 그리기 로직 시험은 그대로)
+    a = dict(name='_test', boundary=OLD_BOUNDARY, half_width=0.25, spacing=0.05,
              raw_spacing=0.01, smooth=0.03, wheelbase=0.33, max_steer=0.40,
              kappa_target=1.0, hypermpc='~/hypermpc_code', max_bad_run=0.15,
              allow_infeasible=False)
@@ -179,7 +182,8 @@ check(0.30 * np.abs(k2).max() >= 1.0, '폭이 코너보다 크면 벽 접힘 감
       f'0.30·κ = {0.30*np.abs(k2).max():.3f}')
 
 print('\n⑤ 경계')
-V, meta = dt.load_boundary(dt.BOUNDARY)
+# 12-01: 기본 경계가 mocap_20261201 로 바뀌었다. 이 절은 예전 19각형 파일 자체를 검사한다
+V, meta = dt.load_boundary(OLD_BOUNDARY)
 check(len(V) == 19, '19각형', f'{len(V)}정점')
 check(meta['coordinate_frame']['unit'] == 'meter', '단위가 meter')
 x, y = V[:, 0], V[:, 1]

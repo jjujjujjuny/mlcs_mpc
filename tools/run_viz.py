@@ -111,8 +111,11 @@ def fig_track(T, name, out):
     ax[0].plot([], [], c='#4a6fa5', label=f'길 (폭 {2 * T["hw"].mean():.1f} m)')
     ax[0].plot([], [], c='#c0392b', ls='--', label=f'MPC 가상 벽 (여유 {WALL_MARGIN:.2f} 뺀 값)')
     ax[0].plot([], [], c='#7f8c8d', ls=(0, (4, 3)), label='중앙선')
-    ax[0].add_patch(Rectangle((-2.20, -2.90), 4.32, 5.62, fill=False, ls=':', ec='k', lw=0.8))
-    ax[0].text(-2.17, 2.76, 'mocap 안 끊기는 차 중심 영역', fontsize=8)
+    import json
+    bp = os.path.join(ROOT, 'lab_map/data/boundary/mocap_20261201.json')    # 12-01 잰 mocap 범위 (앞축 중심)
+    if os.path.isfile(bp):
+        bv = np.array([[q['x'], q['y']] for q in json.load(open(bp))['boundary']['vertices']])
+        ax[0].plot(*np.r_[bv, bv[:1]].T, ls=':', c='k', lw=0.9, label='mocap 범위 (12-01 측정)')
     i = 6
     ax[0].annotate('', xy=(T['x'][i], T['y'][i]), xytext=(T['x'][0], T['y'][0]),
                    arrowprops=dict(arrowstyle='-|>', color='k', lw=1.5))
