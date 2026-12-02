@@ -61,6 +61,14 @@ reverse, stop). The stop costs at most v_des^2 + w omega_des^2 and the reverse c
 xhat does not move and B changes only through P.
 v_dead = 0 is the input set above.
 
+Discs and the lifted state (2026-12-02): every entry of `obstacles` is one barrier row, a disc of the
+car at distance ell along the body axis from P against one obstacle, rho = r_j + r_disc. Its centre is
+M x with M = [I_2  0] (pose state, ell = 0 only) or M = [I_2  ell I_2] (lifted state
+z = (p, cos theta, sin theta), model.py), so h = ||M x - c_j||^2 - rho^2 is quadratic in the state with
+H = 2 M^T M, q = 2 M^T (M xhat - c_j), grad = 2 M^T (M x* - c_j); the rows above are unchanged. For
+ell = 0 on the pose state these are exactly the numbers of the single disc. ball and mrcbf are written
+for the pose state only.
+
 Logged per obstacle: ObstacleInfo.B is the value the filter enforced -- B(xhat, c P) for trcbf,
 the ball value for ball, h_j(xhat) for nominal, nan for none and mrcbf. robust_values() gives
 B(xhat, P) for every method.
@@ -73,7 +81,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from trcbf_ros.core import qp
-from trcbf_ros.core.model import d_matrices, g_matrix
+from trcbf_ros.core.model import N_LIFT, N_STATE, d_matrices, disc_map, g_matrix, model_fns
 from trcbf_ros.core.trs import TRSWorkspace
 
 H_OBS = np.diag([2.0, 2.0, 0.0])
@@ -88,7 +96,9 @@ CONE_FORWARD, CONE_REVERSE, CONE_NONE, CONE_STOP = 1, -1, 0, 2
 class Obstacle:
     cx: float
     cy: float
-    rho: float  # r_j + r_car
+    rho: float              # r_j + r_car (r_j + r_disc for a disc off the control point)
+    ell: float = 0.0        # disc centre at P + ell (cos theta, sin theta) [m] (lifted state if != 0)
+    r_disc: float = math.nan  # radius of the car's disc (r_car for the single disc), for logging/markers
 
 
 @dataclass
@@ -113,7 +123,8 @@ class FilterResult:
 class SafetyFilter:
 
     def __init__(self, obstacles, method, d, L, k_alpha, eta, v_min, v_max, delta_max,
-                 w_omega=1.0, reverse=False, v_rev=0.0, v_dead=0.0, alpha_form='linear', alpha_a=0.0):
+                 w_omega=1.0, reverse=False, v_rev=0.0, v_dead=0.0, alpha_form='linear', alpha_a=0.0,
+                 lifted=False):
         if method not in METHODS:
             raise ValueError(f'method must be one of {METHODS}, got {method!r}')
         if alpha_form not in ALPHA_FORMS:
@@ -132,7 +143,13 @@ class SafetyFilter:
             raise ValueError(f'need 0 <= v_dead < v_max, got {v_dead}')
         if v_dead > 0.0 and method == 'mrcbf':
             raise ValueError('the speed deadband is implemented for the QP methods only')
+        if lifted and method in ('ball', 'mrcbf'):
+            raise ValueError(f'{method} is written for the pose state, not the lifted state')
         self.obstacles = list(obstacles)
+        self.lifted = bool(lifted)
+        self.n = N_LIFT if self.lifted else N_STATE
+        self._maps()                         # a disc off P on the pose state raises here
+        self._g, self._D = model_fns(self.lifted)
         self.method = method
         self.d, self.L = float(d), float(L)
         self.k_alpha, self.eta = float(k_alpha), float(eta)
@@ -177,46 +194,60 @@ class SafetyFilter:
             b = [self.v_dead, -self.v_rev, 0.0, 0.0]
         return A, b
 
+    def _maps(self):
+        """M of every barrier row (filter.obstacles may be replaced after construction)."""
+        return [disc_map(float(ob.ell), self.lifted) for ob in self.obstacles]
+
+    def _workspaces(self, P, maps):
+        """One TRS workspace per disc offset (H = 2 M^T M depends on ell only)."""
+        ws = {}
+        for ob, M in zip(self.obstacles, maps, strict=True):
+            if float(ob.ell) not in ws:
+                ws[float(ob.ell)] = TRSWorkspace(2.0 * M.T @ M, P)
+        return ws
+
     def nominal_rows(self, xhat):
-        G = g_matrix(xhat[2], self.d)
+        G = self._g(xhat, self.d)
         A, b, infos = [], [], []
-        for ob in self.obstacles:
-            dp = xhat[:2] - (ob.cx, ob.cy)
-            h = float(dp @ dp - ob.rho ** 2)
-            A.append(2.0 * dp @ G[:2, :])
+        for ob, M in zip(self.obstacles, self._maps(), strict=True):
+            m = M @ xhat - (ob.cx, ob.cy)
+            h = float(m @ m - ob.rho ** 2)
+            A.append(2.0 * m @ (M @ G))
             b.append(-self.alpha(h))
             infos.append(ObstacleInfo(B=h, case=CASE_CODE['nominal'], x_star=xhat.copy()))
         return A, b, infos
 
     def robust_values(self, xhat, P):
         """B_j(xhat, P) = min over E_gamma(P) of h_j, for logging (paper eq:B)."""
-        ws = TRSWorkspace(H_OBS, P)
+        maps = self._maps()
+        ws = self._workspaces(P, maps)
         out = []
-        for ob in self.obstacles:
-            dp = xhat[:2] - (ob.cx, ob.cy)
-            q = np.array([2.0 * dp[0], 2.0 * dp[1], 0.0])
-            out.append(float(dp @ dp - ob.rho ** 2) + ws.solve(q, self.eta).value)
+        for ob, M in zip(self.obstacles, maps, strict=True):
+            m = M @ xhat - (ob.cx, ob.cy)
+            q = 2.0 * M.T @ m
+            out.append(float(m @ m - ob.rho ** 2) + ws[float(ob.ell)].solve(q, self.eta).value)
         return out
 
     def trcbf_rows(self, xhat, P, c, c_dot, Q, Q_v=None):
         """TRCBF rows for v >= 0 with Q(v) = Q + |v| Q_v folded in by project() through
         ObstacleInfo.s_v (module docstring). Q_v None: constant Q."""
         Pc = c * P
-        ws = TRSWorkspace(H_OBS, Pc)
-        G = g_matrix(xhat[2], self.d)
-        D = d_matrices(xhat[2], self.d)
+        maps = self._maps()
+        ws = self._workspaces(Pc, maps)
+        G = self._g(xhat, self.d)
+        D = self._D(xhat, self.d)
         Pdot_u = [c * (Di @ P + P @ Di.T) for Di in D]
         Pdot_0 = c_dot * P + c * Q
         A, b, infos = [], [], []
-        for ob in self.obstacles:
-            dp = xhat[:2] - (ob.cx, ob.cy)
-            h0 = float(dp @ dp - ob.rho ** 2)
-            q = np.array([2.0 * dp[0], 2.0 * dp[1], 0.0])
-            res = ws.solve(q, self.eta)
+        for ob, M in zip(self.obstacles, maps, strict=True):
+            m = M @ xhat - (ob.cx, ob.cy)
+            h0 = float(m @ m - ob.rho ** 2)
+            q = 2.0 * M.T @ m
+            res = ws[float(ob.ell)].solve(q, self.eta)
             B = h0 + res.value
             e = res.e
             x_star = xhat + e
-            grad = np.array([2.0 * (x_star[0] - ob.cx), 2.0 * (x_star[1] - ob.cy), 0.0])
+            grad = 2.0 * M.T @ (M @ x_star - (ob.cx, ob.cy))
             w = np.linalg.solve(Pc, e)
             a = np.array([grad @ G[:, i] - res.lam * (w @ Pdot_u[i] @ w) for i in range(2)])
             A.append(a)
@@ -292,7 +323,7 @@ class SafetyFilter:
 
     def solve(self, u_des, xhat, P, c=1.0, c_dot=0.0, Q=None, lo=None, hi=None, Q_v=None):
         t0 = time.perf_counter()
-        Q = np.zeros((3, 3)) if Q is None else Q
+        Q = np.zeros((self.n, self.n)) if Q is None else Q
         if self._mr is not None:
             from trcbf_ros.core.mrcbf import CHECK_TOL, mr_rows, soc_slack
             rows = mr_rows(self.obstacles, xhat, P, self.eta, self.k_alpha, self.d)

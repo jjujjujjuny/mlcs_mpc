@@ -29,7 +29,17 @@ from trcbf_ros.core.ekf import MeasurementSource, PoseEKF
 from trcbf_ros.core.filter import ALPHA_FORMS, METHODS, Obstacle, SafetyFilter
 from trcbf_ros.core.frenet import ClosedPath
 from trcbf_ros.core.margin import UpdateMargin
-from trcbf_ros.core.model import N_STATE, omega_to_steer, rear_to_point, steer_to_omega, wrap
+from trcbf_ros.core.model import (
+    N_LIFT,
+    N_STATE,
+    lift,
+    omega_to_steer,
+    rear_to_point,
+    steer_to_omega,
+    unlift,
+    unlift_jacobian,
+    wrap,
+)
 from trcbf_ros.core.pursuit import PurePursuit
 
 # Below this speed [m/s] the steering angle atan(omega L / v) is not recomputed.
@@ -52,6 +62,15 @@ class Config:
     wheelbase: float = 0.33
     d: float = 0.2                     # control point ahead of the rear axle
     r_car: float = 0.35                # radius of the disc around the control point covering the car
+    # cover of the car by discs along the body axis: disc k is centred at P + disc_ell[k] (cos, sin) with
+    # radius disc_r[k]; r <= 0 means r_car, so the default [0.0], [0.0] is the single disc (0, r_car)
+    # (non-empty defaults keep the ROS parameter type a double array). A disc off P needs the lifted state.
+    disc_ell: list = field(default_factory=lambda: [0.0])
+    disc_r: list = field(default_factory=lambda: [0.0])
+    # state (p_x, p_y, cos theta, sin theta) instead of (p_x, p_y, theta) (model.py, ekf.py, filter.py):
+    # every disc barrier is then quadratic in the state; needs eta_dof 4
+    lifted: bool = False
+    sigma_r: float = 0.01              # lifted EKF: radial noise of the (cos, sin) measurement [-]
     # steering (servo command units; mapped to actual angles with the steering map)
     max_steer: float = 0.40
     max_steer_rate: float = 3.2        # [1/s]
@@ -99,7 +118,7 @@ class Config:
     q_theta_v: float = 0.0             # [rad^2/m]
     # eta = chi2_{eta_dof, gamma}: 3 = the whole pose; 2 = the position, enough because every
     # barrier depends on p only (the minimum over the 3-D ellipsoid is the minimum over its
-    # position projection, whose chi2 has 2 degrees of freedom)
+    # position projection, whose chi2 has 2 degrees of freedom); 4 = the whole lifted state
     eta_dof: int = 3
     # nominal controller
     waypoint_file: str = ''
@@ -116,7 +135,16 @@ class Config:
             raise ValueError(f'need 0 <= v_min < v_max, got {self.v_min}, {self.v_max}')
         if not 0.0 < self.gamma < 1.0:
             raise ValueError(f'gamma must be in (0, 1), got {self.gamma}')
-        if self.eta_dof not in (2, 3):
+        if self.lifted:
+            if self.eta_dof != N_LIFT:
+                raise ValueError(f'the lifted state needs eta_dof {N_LIFT} (the whole state), got {self.eta_dof}')
+            if self.method not in ('none', 'nominal', 'trcbf'):
+                raise ValueError(f'method {self.method!r} is written for the pose state')
+            if self.margin and self.method == 'trcbf':
+                raise ValueError('margin (Corollary 2) is not derived for the lifted state')
+            if not (math.isfinite(self.sigma_r) and self.sigma_r > 0.0):
+                raise ValueError(f'sigma_r must be > 0, got {self.sigma_r}')
+        elif self.eta_dof not in (2, 3):
             raise ValueError(f'eta_dof must be 2 or 3, got {self.eta_dof}')
         if self.eta_dof != N_STATE and self.margin and self.method == 'trcbf':
             raise ValueError('margin (Corollary 2) is derived for eta_dof = 3')
@@ -144,6 +172,7 @@ class Config:
             raise ValueError('mrcbf is implemented for the linear alpha only')
         self.ticks_per_meas()
         self.obstacle_sd()
+        self.discs()
 
     def v_rev(self):
         """Reverse speed limit of the filter [m/s] (0 without reverse)."""
@@ -160,11 +189,25 @@ class Config:
         return [(float(s), float(d), float(r))
                 for s, d, r in zip(self.obs_s, ds, self.obs_r, strict=True)]
 
+    def discs(self):
+        """[(ell, r)] of the car's discs (default: the single disc (0, r_car)); r <= 0 is r_car."""
+        if len(self.disc_ell) != len(self.disc_r) or not self.disc_ell:
+            raise ValueError('disc_ell and disc_r must be non-empty and of the same length')
+        out = [(float(e), float(r) if float(r) > 0.0 else float(self.r_car))
+               for e, r in zip(self.disc_ell, self.disc_r, strict=True)]
+        for e, r in out:
+            if not (math.isfinite(e) and math.isfinite(r) and r > 0.0):
+                raise ValueError(f'bad disc (ell {e}, r {r})')
+            if e != 0.0 and not self.lifted:
+                raise ValueError('a disc off the control point needs lifted: true')
+        return out
+
     def obstacles(self, path_xy):
-        """Obstacles in the mocap frame (centre on the path frame, radius r + r_car)."""
+        """Barrier rows in the mocap frame: every obstacle (centre on the path frame) against every
+        disc of the car, rho = r + r_disc (one row per obstacle with the single disc r_car)."""
         path = ClosedPath(path_xy)
-        return [Obstacle(*map(float, path.to_xy(s, d)), r + self.r_car)
-                for s, d, r in self.obstacle_sd()]
+        return [Obstacle(*map(float, path.to_xy(s, d)), r + rk, ek, rk)
+                for s, d, r in self.obstacle_sd() for ek, rk in self.discs()]
 
     def cmd_to_act(self, cmd):
         """Servo command -> actual steering (steering map, symmetric)."""
@@ -218,16 +261,17 @@ class TrcbfController:
         self.margin = UpdateMargin(int(cfg.eta_dof), N_STATE, cfg.gamma, cfg.epsilon, cfg.kappa,
                                    self.period, enabled=use_margin)
         self.eta = self.margin.eta
-        self.Q = np.diag([cfg.q_pos, cfg.q_pos, cfg.q_theta])
-        self.Q_v = np.diag([cfg.q_pos_v, cfg.q_pos_v, cfg.q_theta_v])
+        n_th = 2 if cfg.lifted else 1  # (cos, sin) take the heading noise isotropically (ekf.py)
+        self.Q = np.diag([cfg.q_pos, cfg.q_pos] + [cfg.q_theta] * n_th)
+        self.Q_v = np.diag([cfg.q_pos_v, cfg.q_pos_v] + [cfg.q_theta_v] * n_th)
         self.filter = SafetyFilter(self.obstacles, cfg.method, cfg.d, cfg.wheelbase,
                                    cfg.k_alpha, self.eta, cfg.v_min, cfg.v_max, self.delta_max,
                                    w_omega=cfg.w_omega, reverse=cfg.reverse, v_rev=cfg.v_rev(),
                                    v_dead=cfg.v_dead, alpha_form=cfg.alpha_form,
-                                   alpha_a=cfg.alpha_a)
+                                   alpha_a=cfg.alpha_a, lifted=cfg.lifted)
         self.pursuit = PurePursuit(path_xy, cfg.wheelbase, cfg.d, cfg.lookahead, cfg.v_ref,
                                    self.delta_max)
-        self.ekf = PoseEKF(cfg.d, self.Q, self.Q_v)
+        self.ekf = PoseEKF(cfg.d, self.Q, self.Q_v, lifted=cfg.lifted, sigma_r=cfg.sigma_r)
         self.meas = None
 
     @property
@@ -237,6 +281,14 @@ class TrcbfController:
     @property
     def P(self):
         return self.ekf.P
+
+    def pose_estimate(self):
+        """(pose estimate, its 3 x 3 covariance): the state itself, or the lifted state mapped back
+        (theta = atan2(s, c), covariance J P J^T)."""
+        if not self.cfg.lifted:
+            return self.ekf.xhat.copy(), self.ekf.P.copy()
+        J = unlift_jacobian(self.ekf.xhat)
+        return unlift(self.ekf.xhat), J @ self.ekf.P @ J.T
 
     def reset(self, t, gt_rear, trial):
         """Start a run: one measurement initializes the EKF (xhat = y_0, P = R)."""
@@ -269,13 +321,14 @@ class TrcbfController:
         measured = self.k_since >= self.n_meas_ticks
         if measured:
             y = self.meas.sample(x_true)
-            self.ekf.update(y, self.meas.cov(self.ekf.xhat[2]))
+            self.ekf.update(y, self.meas.cov(self.ekf.heading()))
             self.k_since = 0
             self.n_meas += 1
 
         c, c_dot = self.margin(self.k_since / cfg.control_rate)
         xhat, P = self.ekf.xhat.copy(), self.ekf.P.copy()
-        u_nom, _, _ = self.pursuit.command(xhat)
+        pose_hat, P3 = self.pose_estimate()
+        u_nom, _, _ = self.pursuit.command(pose_hat)
         lo, hi = cfg.steer_window(self.delta_prev)
         delta_des = omega_to_steer(u_nom[0], u_nom[1], cfg.wheelbase)
         v_des = min(max(float(u_nom[0]), cfg.v_min), cfg.v_max)
@@ -299,27 +352,37 @@ class TrcbfController:
         self.u_prev = u_applied
         self.delta_prev = delta
 
-        err = x_true - xhat
+        err = x_true - pose_hat
         err[2] = wrap(err[2])
-        nees = float(err @ np.linalg.solve(P, err))
+        nees3 = float(err @ np.linalg.solve(P3, err))
+        if cfg.lifted:
+            err_z = lift(x_true) - xhat
+            nees = float(err_z @ np.linalg.solve(P, err_z))   # the filter's own (4-D) NEES
+        else:
+            nees = nees3
         nees_pos = float(err[:2] @ np.linalg.solve(P[:2, :2], err[:2]))
+        n_state = N_LIFT if cfg.lifted else N_STATE
         row = {
             't': t - self.t0, 'trial': self.trial, 'seed': cfg.seed + self.trial,
             'gt_x': x_true[0], 'gt_y': x_true[1], 'gt_th': x_true[2],
             'meas': int(measured), 'y_x': y[0], 'y_y': y[1], 'y_th': y[2],
-            'xh_x': xhat[0], 'xh_y': xhat[1], 'xh_th': xhat[2],
-            'P_xx': P[0, 0], 'P_xy': P[0, 1], 'P_xt': P[0, 2],
-            'P_yy': P[1, 1], 'P_yt': P[1, 2], 'P_tt': P[2, 2],
-            'nees': nees, 'nees_pos': nees_pos,
-            'in_set': int((nees if cfg.eta_dof == N_STATE else nees_pos) <= self.eta),
+            'xh_x': pose_hat[0], 'xh_y': pose_hat[1], 'xh_th': pose_hat[2],
+            'P_xx': P3[0, 0], 'P_xy': P3[0, 1], 'P_xt': P3[0, 2],    # pose covariance (J P J^T if lifted)
+            'P_yy': P3[1, 1], 'P_yt': P3[1, 2], 'P_tt': P3[2, 2],
+            'nees': nees, 'nees3': nees3, 'nees_pos': nees_pos,
+            'in_set': int((nees if cfg.eta_dof == n_state else nees_pos) <= self.eta),
             'c': c, 'c_dot': c_dot,
             'delta_des': delta_des,
             'ud_v': u_des[0], 'ud_w': u_des[1], 'u_v': u_applied[0], 'u_w': u_applied[1],
             'delta': delta, 'feasible': int(res.feasible), 'cone': res.cone, 'bench': int(bench),
             'n_active': res.n_active, 'solve_ms': 1e3 * res.solve_time,
         }
+        heading = np.array([math.cos(x_true[2]), math.sin(x_true[2])])
+        if cfg.lifted:                                    # the filter's own state, for offline replay
+            row.update({'zh_c': xhat[2], 'zh_s': xhat[3]})
+            row.update({f'P4_{a}{b}': P[a, b] for a in range(N_LIFT) for b in range(a, N_LIFT)})
         for j, (ob, info) in enumerate(zip(self.obstacles, res.obstacles, strict=True)):
-            dp = x_true[:2] - (ob.cx, ob.cy)
+            dp = x_true[:2] + ob.ell * heading - (ob.cx, ob.cy)  # true centre of this disc
             row[f'h{j}'] = float(dp @ dp - ob.rho ** 2)       # true barrier (ground truth)
             row[f'B{j}'] = B_P[j]                             # robust value on (xhat, P), every method
             row[f'Bc{j}'] = info.B                            # value the filter enforced (see filter.py)

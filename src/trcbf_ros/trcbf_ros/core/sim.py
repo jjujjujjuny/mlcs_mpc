@@ -105,16 +105,19 @@ def main():
           f'{"interv":>9}{"p95 ms":>8}')
     runs = [('none', replace(base, method='none')),
             ('nominal', replace(base, method='nominal')),
-            ('trcbf c=1', replace(base, method='trcbf', margin=False)),
-            ('trcbf c(t)', replace(base, method='trcbf', margin=True)),
-            ('ball', replace(base, method='ball', margin=False))]
-    if importlib.util.find_spec('cvxpy') is not None:
+            ('trcbf c=1', replace(base, method='trcbf', margin=False))]
+    if not base.lifted:                  # margin, ball and mrcbf are written for the pose state
+        runs += [('trcbf c(t)', replace(base, method='trcbf', margin=True)),
+                 ('ball', replace(base, method='ball', margin=False))]
+    if base.lifted:
+        print('(c(t), ball, mrcbf skipped: written for the pose state)')
+    elif importlib.util.find_spec('cvxpy') is not None:
         runs.append(('mrcbf', replace(base, method='mrcbf', margin=False, v_dead=0.0)))   # no deadband in mrcbf
     else:
         print('(mrcbf skipped: pip install cvxpy clarabel)')
     for name, cfg in runs:
         s = [summarize(simulate(cfg, path, k, args.time, lag, not args.no_process_noise),
-                       len(cfg.obs_s))
+                       len(cfg.obs_s) * len(cfg.discs()))
              for k in range(args.runs)]
         print(f'{name:<16}{sum(x["unsafe"] for x in s):>5}/{args.runs:<2}'
               f'{min(x["min_h"] for x in s):>9.3f}{min(x["min_B"] for x in s):>9.3f}'

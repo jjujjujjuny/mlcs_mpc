@@ -90,6 +90,84 @@ def p_dot(x, P, u, Q, d):
     return F @ P + P @ F.T + Q
 
 
+# ---------------------------------------------------------------------------- lifted state
+# z = (p_x, p_y, c, s) with (c, s) = (cos theta, sin theta) on the true car. Then
+#     p_dot = v (c, s) + d omega (-s, c),   (c_dot, s_dot) = omega (-s, c)
+# so g(z) is linear in z and D_i = dg_i/dz are constant. A point at distance ell along the body axis
+# from P is p + ell (c, s), linear in z, so a disc barrier |p + ell (c, s) - c_j|^2 - rho^2 is a quadratic
+# in the whole state and the TRS / Lemma 1 / Theorem 1 apply unchanged (2026-12-02, two-disc cover).
+N_LIFT = 4
+
+
+def lift(x):
+    """Pose (p_x, p_y, theta) -> lifted state (p_x, p_y, cos theta, sin theta)."""
+    return np.array([x[0], x[1], math.cos(x[2]), math.sin(x[2])])
+
+
+def unlift(z):
+    """Lifted state -> pose; theta = atan2(s, c) (|(c, s)| need not be 1 for an estimate)."""
+    return np.array([z[0], z[1], math.atan2(z[3], z[2])])
+
+
+def unlift_jacobian(z):
+    """d unlift / dz (3 x 4): identity on p, d theta = (-s dc + c ds) / (c^2 + s^2)."""
+    c, s = float(z[2]), float(z[3])
+    r2 = c * c + s * s
+    J = np.zeros((3, 4))
+    J[0, 0] = J[1, 1] = 1.0
+    J[2, 2], J[2, 3] = -s / r2, c / r2
+    return J
+
+
+def g_lifted(z, d):
+    """g(z) = [g_1 g_2] (4 x 2) of the lifted state."""
+    c, s = float(z[2]), float(z[3])
+    return np.array([[c, -d * s],
+                     [s, d * c],
+                     [0.0, -s],
+                     [0.0, c]])
+
+
+def d_lifted(d):
+    """(D_1, D_2) = (dg_1/dz, dg_2/dz), constant 4 x 4."""
+    D1 = np.zeros((4, 4))
+    D2 = np.zeros((4, 4))
+    D1[0, 2] = D1[1, 3] = 1.0
+    D2[0, 3], D2[1, 2] = -d, d
+    D2[2, 3], D2[3, 2] = -1.0, 1.0
+    return D1, D2
+
+
+def disc_map(ell, lifted):
+    """M with M x = the centre of the disc at distance ell along the body axis from P (2 x n)."""
+    if not lifted:
+        if ell != 0.0:
+            raise ValueError('a disc off the control point needs the lifted state')
+        return np.hstack([np.eye(2), np.zeros((2, 1))])
+    return np.hstack([np.eye(2), ell * np.eye(2)])
+
+
+def model_fns(lifted):
+    """(g(x, d), (D_1, D_2)(x, d)) of the pose or the lifted state."""
+    if lifted:
+        return g_lifted, lambda x, d: d_lifted(d)
+    return (lambda x, d: g_matrix(x[2], d)), (lambda x, d: d_matrices(x[2], d))
+
+
+def x_dot_any(x, u, d, lifted):
+    """x_dot = g(x) u of the pose or the lifted state."""
+    g, _ = model_fns(lifted)
+    return g(x, d) @ np.asarray(u, dtype=float)
+
+
+def p_dot_any(x, P, u, Q, d, lifted):
+    """P_dot = F P + P F^T + Q, F = sum_i u_i D_i, of the pose or the lifted state."""
+    _, Dfn = model_fns(lifted)
+    D1, D2 = Dfn(x, d)
+    F = u[0] * D1 + u[1] * D2
+    return F @ P + P @ F.T + Q
+
+
 def omega_to_steer(v, omega, L):
     """Yaw rate -> actual steering angle of the bicycle, forward (v > 0) or reverse (v < 0); 0 at v = 0."""
     if v == 0.0:

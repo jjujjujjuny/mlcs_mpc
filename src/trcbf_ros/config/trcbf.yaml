@@ -28,6 +28,13 @@
     wheelbase: 0.33             # mlcs_mpc vehicle.yaml 실측
     d: 0.2                      # control point: 뒤축에서 앞으로 d. 조향이 ṗ 에 d 배로 들어간다
     r_car: 0.32                 # control point 중심으로 차체(0.505 x 0.27)를 덮는 원. d=0.2 면 최소 0.31. 11-30 은 0.35
+    # 차체를 원 여러 개로 덮기: 원 k 의 중심은 P + disc_ell[k]·(cos θ, sin θ), 반지름 disc_r[k] (0 이하 = r_car).
+    # 기본 [0.0], [0.0] = 원 하나 (중심 P, 반지름 r_car). P 밖의 원은 lifted: true 가 필요하다.
+    # 두 원 (12-02 시뮬레이션): disc_ell [-0.14875, 0.10375], disc_r [0.20, 0.20], lifted true, eta_dof 4
+    disc_ell: [0.0]
+    disc_r: [0.0]
+    lifted: false               # 상태 (x, y, cos θ, sin θ): 원 중심이 상태에 선형이라 barrier 가 이차식으로 남는다. eta_dof 4 필요
+    sigma_r: 0.01               # lifted EKF 에서 (cos, sin) 측정의 반지름 방향 noise (R 을 양정치로)
 
     # ── 입력 집합 U [m/s] ───────────────────────────────────────────
     v_min: 0.0                  # 0 이면 filter 가 멈출 수 있다. 0.2 로 두면 장애물 앞에서 QP 가 infeasible
@@ -71,7 +78,7 @@
     q_theta: 0.0005             # [rad²/s]
     q_pos_v: 0.008              # [m²/m]
     q_theta_v: 0.02             # [rad²/m]
-    eta_dof: 3                  # η = χ²_{eta_dof,γ}. 3 = 자세 전체, 2 = 위치만 (barrier 가 위치에만 달려 있어 충분, 타원이 작아진다)
+    eta_dof: 3                  # η = χ²_{eta_dof,γ}. 3 = 자세 전체, 2 = 위치만 (barrier 가 위치에만 달려 있어 충분, 타원이 작아진다). lifted 면 4
 
     # ── nominal controller (pure pursuit) ───────────────────────────
     waypoint_file: 'o_track.csv'   # ★ 11-30: O자 (파일 순서 = 시계 방향, 메인 PC PP 시뮬과 같음). 원래 '1108_5_track_mocap.csv'
