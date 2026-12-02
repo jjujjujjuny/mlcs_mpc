@@ -1,0 +1,16 @@
+# 시나리오 arc015 (12-02): o_track 첫 직선 (s 1.85~4.35) 안쪽 (d > 0) 에 반지름 0.8 m 의 큰 원. 안전 경계 (0.8 + r_car 0.32)
+# 가 경로를 15 cm 넘어와, 차는 s 2.50~3.65 의 약 1.15 m 동안 경계를 따라 호를 그리며 달린다 (경계 근처에서 측정
+# update 가 여러 번: jump 실험). 맞은편 직선과는 27 cm 떨어진다. 장애물은 가상이다.
+name: arc015
+description: a 0.8 m circle inside the first straight of o_track; its safety boundary crosses the path by 15 cm
+path: {kind: file, file: o_track.csv}
+start: {s: 0.0}
+obstacles:
+  - {shape: circle, size: {r: 0.8}, at: {s: 3.1, d: 0.97}}
+end: {laps: 1, time_limit: 60}
+notes: >
+  A row of small discs along a wall (tried first) keeps the car off the boundary: each disc ahead is approached, and the
+  CBF with alpha = k_alpha B holds a standoff that grows with v / k_alpha (about 11 cm extra for discs of 0.43 m at
+  1 m/s, k_alpha 3). A large circle has little curvature, so the car can ride its boundary. The straights of o_track
+  are 2.37 m apart: a 1.0 m circle at d 1.17 (tried next) also crossed the opposite straight (s 8.65-9.75); this one
+  keeps 27 cm from it.
