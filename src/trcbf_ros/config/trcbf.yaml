@@ -56,7 +56,7 @@
     method: 'trcbf'             # none | nominal (x̂ 에서 CBF) | trcbf | ball (TRCBF-ball) | mrcbf (MR-CBF, cvxpy 필요)
     w_omega: 0.1                # steering cost weight: (v − v_des)² + w_omega (ω − ω_des)². 1 이면 장애물 앞에서 서기만 한다 (시뮬)
     margin: false               # true: Corollary 2 의 c(t) (측정 사이 ellipse 를 키움). README 의 "알려진 문제" 참고
-    gamma: 0.99                 # confidence level → η_γ = χ²_{3,γ} = 11.34 (0.95 면 7.81; 직선 sweep 에서 0.99 가 unsafe 가 적었다)
+    gamma: 0.95                 # confidence level → η_γ = χ²_{3,γ} = 7.81 (0.99 면 11.34). 12-03 에 논문의 다른 실험과 맞춰 0.99 → 0.95 (후보 4개 시뮬레이션에서 TRCBF 안전 그대로, 2–4 cm 더 붙음)
     epsilon: 0.05               # update 1회당 위반 확률 (margin=true 일 때)
     kappa: 1.0                  # κ_k 상한 (EKF 는 미리 모르므로 1)
     k_alpha: 1.0                # α(B) = k_alpha·B [1/s]. 11-30 은 10: 실차 obs1 에서 안전 원 안 10~17 cm 까지 들어가 멈췄다. 실차 맞춤 트윈에서 10 은 360 run 중 원 안 239 (1.0 m/s), 93 (0.5 m/s); 1 인 A·B·C (0.5, 0.75 m/s) 는 0

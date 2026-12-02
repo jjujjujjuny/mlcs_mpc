@@ -648,7 +648,7 @@ def test_yaml_config_loads():
         return
     cfg = load_config(YAML)
     cfg.validate()
-    assert cfg.method == 'trcbf' and cfg.reverse and cfg.w_omega == 0.1 and cfg.gamma == 0.99
+    assert cfg.method == 'trcbf' and cfg.reverse and cfg.w_omega == 0.1 and cfg.gamma == 0.95
     assert cfg.v_rev() == min(cfg.v_rev_max, cfg.v_ref)
     assert cfg.steer_map_cmd == Config().steer_map_cmd          # not in the yaml: from hmpc.yaml
 

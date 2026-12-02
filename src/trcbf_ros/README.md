@@ -149,15 +149,16 @@ $Q(v)$, 속도 데드밴드를 쓴다. 11-30 실차 로그 (바퀴가 명령을 
 | `w_omega` | 0.1 | steering cost weight. QP 비용 $(v-v_d)^2 + w_\omega(\omega-\omega_d)^2$. 1 이면 장애물 앞에서 피하지 않고 서기만 한다 |
 | `reverse` | true | 후진 허용. 전진 cone 과 후진 cone 에서 각각 풀고 비용이 작은 쪽을 쓴다. 길이 막힌 장면에 필요했다 |
 | `v_rev_max` | 0.5 | 후진 속도 상한 [m/s]. 실제 상한은 min(`v_rev_max`, `v_ref`) |
-| `gamma` | 0.99 | confidence level, $\eta_\gamma=\chi^2_{3,\gamma}$ = 11.34 (0.95 면 7.81) |
+| `gamma` | 0.95 | confidence level, $\eta_\gamma=\chi^2_{3,\gamma}$ = 7.81 (0.99 면 11.34). 12-01 실차 run 은 0.99 였다 |
 | `v_ref`, `lookahead` | 0.75, 0.75 | pure pursuit 속도 [m/s] 와 $L_d$ [m] ($L_d = 0.5 + 0.33\,v_{\rm ref}$) |
 | `k_alpha` | 1 | $\alpha(B)=k_\alpha B$. 11-30 실차는 10: obs1 에서 안전 원 안 10~17 cm 까지 들어가 멈췄다 |
 | `r_car` | 0.32 | control point 중심으로 차체를 덮는 원 [m] (최소 0.31). 11-30 은 0.35 |
 | `q_pos`, `q_theta`, `q_pos_v`, `q_theta_v` | 0.0002, 0.0005, 0.008, 0.02 | $Q(v)=\mathrm{diag}(q_{\rm pos},q_{\rm pos},q_\theta)+|v|\,\mathrm{diag}(q_{{\rm pos},v},q_{{\rm pos},v},q_{\theta,v})$. 0.75 m/s 에서 11-30 상수 $Q$ (0.002, 0.005) 의 3.1 배, 서 있으면 0.1 배 |
 | `v_dead` | 0.105 | 속도 데드밴드 [m/s]: QP 가 $v=0$ 또는 $|v|\ge v_{\rm dead}$ 만 고른다 (VESC `s_pid_min_erpm` 500 / 4781.5). 0 = 끔 |
 
-`w_omega`, `reverse`, `gamma` 는 TRCBF 저장소의 시뮬 (직선 경로 sweep, 2026-11-26~27) 에서, 나머지는 2026-12-01
-실차 맞춤 트윈에서 정했다. 코드의 `Config` 기본값은 예전 동작 (weight 1, 전진만, γ 0.95, 1 m/s) 그대로 두었다.
+`w_omega`, `reverse` 는 TRCBF 저장소의 시뮬 (직선 경로 sweep, 2026-11-26~27) 에서, 나머지는 2026-12-01
+실차 맞춤 트윈에서 정했다. `gamma` 는 12-03 에 논문의 다른 실험과 맞춰 0.99 에서 0.95 로 내렸다. 후보 4개를 세 방법으로
+시뮬레이션해 보니 TRCBF 는 두 값 모두 안전 원 침범이 없었고 0.95 에서 2–4 cm 더 붙었다. 코드의 `Config` 기본값은 예전 동작 (weight 1, 전진만, γ 0.95, 1 m/s) 그대로 두었다.
 시뮬 스크립트가 그 기본값에 기대기 때문이다. 실차와 `core/sim.py` 는 yaml 값을 쓴다.
 
 **후진**: `/drive` 에 음수 속도가 나간다 (연구실 조이스틱의 RB+RT 후진과 같은 경로). 처음에는 거치대
