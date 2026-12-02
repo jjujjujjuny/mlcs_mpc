@@ -121,6 +121,19 @@ $Q(v)$, 속도 데드밴드. 11-30 실차 로그 (바퀴가 명령을 0.2~0.4 s 
 | 데드밴드 끄기 | `v_dead:=0` |
 | $Q(v)$ 끄기 (11-30 의 상수 $Q$) | `qv:=false` (`config/qv_off.yaml` 을 덮어쓴다) |
 
+**12-02 실험 후보 4개** (나머지는 C 그대로). 시뮬레이션 (실차 맞춤 트윈, 저속 정지 포함) 에서 장애물이 경로 옆
+30·40 cm (`scenario:=side030`, `side040`) 일 때 고른 값이다. 같은 후보를 `method:=trcbf|mrcbf|cccbf` 로 돌려 비교한다.
+
+| 후보 | 인자 |
+|---|---|
+| 0.75 m/s, $k_\alpha$ 2 | `v_ref:=0.75 lookahead:=0.75 k_alpha:=2` |
+| 0.75 m/s, $k_\alpha$ 3 | `v_ref:=0.75 lookahead:=0.75 k_alpha:=3` |
+| 1.0 m/s, $k_\alpha$ 3 | `v_ref:=1.0 lookahead:=0.83 k_alpha:=3` |
+| 1.5 m/s, $k_\alpha$ 5 | `v_ref:=1.5 lookahead:=1.0 k_alpha:=5` |
+
+예) `./drive.sh trcbf scenario:=side030 method:=cccbf v_ref:=1.0 lookahead:=0.83 k_alpha:=3 tag:=c030`.
+1.5 m/s, $k_\alpha$ 5 는 30 cm 장면에서 시뮬레이션 20번 중 4–5번 필터가 멈췄다 (40 cm 는 20/20).
+
 예) `./drive.sh trcbf scenario:=side1 v_dead:=0 qv:=false`. 제어판은 `v_ref`, `lookahead` 를 늘 직접 넘기므로
 제어판 값 (기본 0.75 / 0.75) 이 yaml 보다 앞선다.
 
