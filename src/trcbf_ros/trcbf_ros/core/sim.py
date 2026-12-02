@@ -109,12 +109,15 @@ def main():
     if not base.lifted:                  # margin, ball and mrcbf are written for the pose state
         runs += [('trcbf c(t)', replace(base, method='trcbf', margin=True)),
                  ('ball', replace(base, method='ball', margin=False))]
+    socp = importlib.util.find_spec('cvxpy') is not None
+    if socp and not base.lifted:
+        runs.append(('mrcbf', replace(base, method='mrcbf', margin=False)))
+    if socp:
+        runs.append(('cccbf', replace(base, method='cccbf', margin=False)))
     if base.lifted:
         print('(c(t), ball, mrcbf skipped: written for the pose state)')
-    elif importlib.util.find_spec('cvxpy') is not None:
-        runs.append(('mrcbf', replace(base, method='mrcbf', margin=False, v_dead=0.0)))   # no deadband in mrcbf
-    else:
-        print('(mrcbf skipped: pip install cvxpy clarabel)')
+    if not socp:
+        print('(mrcbf, cccbf skipped: pip install cvxpy clarabel)')
     for name, cfg in runs:
         s = [summarize(simulate(cfg, path, k, args.time, lag, not args.no_process_noise),
                        len(cfg.obs_s) * len(cfg.discs()))

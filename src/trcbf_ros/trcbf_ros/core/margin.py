@@ -49,6 +49,21 @@ def chi2_ppf(k, p):
     return 0.5 * (lo + hi)
 
 
+
+def norm_ppf(p):
+    """Standard normal quantile Phi^{-1}(p) by bisection on the CDF (0 < p < 1); z_gamma of CC-CBF."""
+    if not 0.0 < p < 1.0:
+        raise ValueError(f'p must be in (0, 1), got {p}')
+    lo, hi = -40.0, 40.0
+    for _ in range(CHI2_BISECT_ITERS):
+        mid = 0.5 * (lo + hi)
+        if 0.5 * (1.0 + math.erf(mid / math.sqrt(2.0))) < p:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
 class UpdateMargin:
     """Sawtooth margin c(tau), tau = time since the last update (Corollary 2)."""
 

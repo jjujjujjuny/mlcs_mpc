@@ -94,7 +94,7 @@ class Config:
     obs_r: list = field(default_factory=lambda: [0.12, 0.12, 0.12])
     obs_lateral: float = -1.0
     # filter
-    method: str = 'trcbf'              # none | nominal | trcbf | ball | mrcbf (mrcbf needs cvxpy)
+    method: str = 'trcbf'              # none | nominal | trcbf | ball | mrcbf | cccbf (mrcbf, cccbf need cvxpy)
     w_omega: float = 1.0               # steering cost weight: (v - v_des)^2 + w_omega (omega - omega_des)^2
     margin: bool = False               # trcbf: margin c(t) of Corollary 2 (False: c = 1); see README
     gamma: float = 0.95
@@ -138,7 +138,7 @@ class Config:
         if self.lifted:
             if self.eta_dof != N_LIFT:
                 raise ValueError(f'the lifted state needs eta_dof {N_LIFT} (the whole state), got {self.eta_dof}')
-            if self.method not in ('none', 'nominal', 'trcbf'):
+            if self.method not in ('none', 'nominal', 'trcbf', 'cccbf'):
                 raise ValueError(f'method {self.method!r} is written for the pose state')
             if self.margin and self.method == 'trcbf':
                 raise ValueError('margin (Corollary 2) is not derived for the lifted state')
@@ -162,14 +162,12 @@ class Config:
             raise ValueError(f'v_rev_max must be >= 0, got {self.v_rev_max}')
         if not (math.isfinite(self.v_dead) and 0.0 <= self.v_dead < self.v_max):
             raise ValueError(f'need 0 <= v_dead < v_max, got {self.v_dead}')
-        if self.v_dead > 0.0 and self.method == 'mrcbf':
-            raise ValueError('the speed deadband is implemented for the QP methods only')
         if self.alpha_form not in ALPHA_FORMS:
             raise ValueError(f'alpha_form must be one of {ALPHA_FORMS}, got {self.alpha_form!r}')
         if self.alpha_form != 'linear' and not (math.isfinite(self.alpha_a) and self.alpha_a > 0.0):
             raise ValueError(f'alpha_form {self.alpha_form!r} needs alpha_a > 0, got {self.alpha_a}')
-        if self.alpha_form != 'linear' and self.method == 'mrcbf':
-            raise ValueError('mrcbf is implemented for the linear alpha only')
+        if self.alpha_form != 'linear' and self.method in ('mrcbf', 'cccbf'):
+            raise ValueError(f'{self.method} is implemented for the linear alpha only')
         self.ticks_per_meas()
         self.obstacle_sd()
         self.discs()
@@ -268,7 +266,7 @@ class TrcbfController:
                                    cfg.k_alpha, self.eta, cfg.v_min, cfg.v_max, self.delta_max,
                                    w_omega=cfg.w_omega, reverse=cfg.reverse, v_rev=cfg.v_rev(),
                                    v_dead=cfg.v_dead, alpha_form=cfg.alpha_form,
-                                   alpha_a=cfg.alpha_a, lifted=cfg.lifted)
+                                   alpha_a=cfg.alpha_a, lifted=cfg.lifted, gamma=cfg.gamma)
         self.pursuit = PurePursuit(path_xy, cfg.wheelbase, cfg.d, cfg.lookahead, cfg.v_ref,
                                    self.delta_max)
         self.ekf = PoseEKF(cfg.d, self.Q, self.Q_v, lifted=cfg.lifted, sigma_r=cfg.sigma_r)

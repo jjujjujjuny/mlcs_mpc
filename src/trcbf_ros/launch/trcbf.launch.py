@@ -2,7 +2,7 @@
 """
 trcbf.launch.py — TRCBF 실차 실험 (mocap 정답 + 주입 noise).
 
-  ros2 launch trcbf_ros trcbf.launch.py [method:=trcbf|nominal|none|ball|mrcbf] [margin:=false]
+  ros2 launch trcbf_ros trcbf.launch.py [method:=trcbf|nominal|none|ball|mrcbf|cccbf] [margin:=false]
                                         [noise:=iso|aniso] [seed:=0] [tag:=S1] [max_time:=60] [bench:=true]
                                         [v_dead:=0] [qv:=false]
 
@@ -74,7 +74,7 @@ def generate_launch_description():
     # 빈 문자열 = trcbf.yaml 값을 따른다 (stanley.launch.py 와 같은 규칙)
     args = [
         DeclareLaunchArgument('method', default_value='',
-                              description='none | nominal | trcbf | ball | mrcbf (mrcbf: pip install cvxpy clarabel)'),
+                              description='none | nominal | trcbf | ball | mrcbf | cccbf (mrcbf, cccbf: pip install cvxpy clarabel)'),
         DeclareLaunchArgument('w_omega', default_value='', description='steering cost weight'),
         DeclareLaunchArgument('reverse', default_value='', description='true: 후진 허용'),
         DeclareLaunchArgument('gamma', default_value='', description='confidence level (0.99 → η 11.34)'),
@@ -154,15 +154,7 @@ def generate_launch_description():
                            ('v_dead', _v_dead)):
             if arg(name):
                 over['waypoint_file' if name == 'waypoints' else name] = conv(arg(name))
-        # method: 명령줄 > 시나리오 파일 > trcbf.yaml
-        method = over.get('method')
-        for pf in reversed([trcbf_cfg] + scen_files(arg('scenario'))):
-            if method is None:
-                method = _ros_params(pf).get('method')
-        if method == 'mrcbf' and not arg('v_dead'):
-            # 데드밴드는 QP 방법 (trcbf, ball, nominal) 에만 있다. trcbf.yaml 기본 (켬) 그대로 두면 노드가 Config 오류로 멈춘다
-            print('[trcbf.launch] method mrcbf: 속도 데드밴드 끔 (v_dead 0)')
-            over['v_dead'] = 0.0
+        # 모든 방법이 같은 설정 (데드밴드 포함) 으로 돈다 (12-02부터 mrcbf, cccbf 도 데드밴드와 정지 후보를 쓴다)
         if arg('margin'):
             over['margin'] = truthy(arg('margin'))
         if arg('reverse'):

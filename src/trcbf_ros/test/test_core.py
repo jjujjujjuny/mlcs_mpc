@@ -20,8 +20,8 @@ sys.path.insert(0, PKG)
 from trcbf_ros.core import qp  # noqa: E402
 from trcbf_ros.core.controller import Config, TrcbfController, load_config  # noqa: E402
 from trcbf_ros.core.ekf import MeasurementSource, PoseEKF, meas_cov  # noqa: E402
-from trcbf_ros.core.filter import CONE_FORWARD, CONE_REVERSE, H_OBS, Obstacle, SafetyFilter  # noqa: E402
-from trcbf_ros.core.margin import UpdateMargin, chi2_cdf, chi2_ppf  # noqa: E402
+from trcbf_ros.core.filter import CONE_FORWARD, CONE_REVERSE, CONE_STOP, H_OBS, Obstacle, SafetyFilter  # noqa: E402
+from trcbf_ros.core.margin import UpdateMargin, chi2_cdf, chi2_ppf, norm_ppf  # noqa: E402
 from trcbf_ros.core.model import (disc_map, lift, omega_to_steer, p_dot, p_dot_any, rear_to_point,  # noqa: E402
                                   state_to_rear, unlift, x_dot, x_dot_any)
 from trcbf_ros.core.pursuit import PurePursuit, load_path  # noqa: E402
@@ -319,7 +319,7 @@ def test_deadband_input_set():
                       v_dead=VD)
     u1, ok1, _, cone = gd.project([0.5, 0.0], [[-1.0, 0.0]], [-0.05])
     assert ok1 and cone == CONE_STOP and not np.any(u1)
-    for bad in (dict(v_dead=1.5), dict(v_dead=0.1, method='mrcbf'), dict(v_dead=-0.1)):
+    for bad in (dict(v_dead=1.5), dict(v_dead=-0.1), dict(method='cccbf', alpha_form='sqrt', alpha_a=2.0)):
         try:
             from dataclasses import replace
             replace(Config(), **bad).validate()
@@ -329,23 +329,23 @@ def test_deadband_input_set():
 
 
 def test_every_filter_satisfies_its_constraints():
-    """The returned u lies in the chosen cone and satisfies the method's own obstacle constraints
-    (mrcbf: its second-order cones; skipped without cvxpy)."""
+    """The returned u lies in the chosen cone (or is the deadband's stop) and satisfies the method's own obstacle
+    constraints (mrcbf, cccbf: their second-order cones; skipped without cvxpy), without and with the deadband."""
     import importlib.util
     methods = ['nominal', 'trcbf', 'ball']
     if importlib.util.find_spec('cvxpy') is not None:
-        methods.append('mrcbf')
+        methods += ['mrcbf', 'cccbf']
     else:
-        print('  (mrcbf skipped: cvxpy not installed)')
-    from trcbf_ros.core.mrcbf import mr_rows, soc_slack
+        print('  (mrcbf, cccbf skipped: cvxpy not installed)')
+    from trcbf_ros.core.socp import soc_slack
     rng = np.random.default_rng(18)
     obs = [Obstacle(0.0, 0.0, 0.47), Obstacle(0.9, 0.6, 0.47)]
     Q = np.diag([2e-3, 2e-3, 5e-3])
-    for meth in methods:
+    for meth, vd in [(m, v) for m in methods for v in (0.0, 0.105)]:
         f = SafetyFilter(obs, meth, 0.2, 0.33, 3.0, ETA3, 0.0, 1.0, 0.38, w_omega=0.1,
-                         reverse=True, v_rev=0.5)
+                         reverse=True, v_rev=0.5, v_dead=vd, gamma=0.99)
         n_ok = 0
-        for _ in range(60 if meth == 'mrcbf' else 200):
+        for _ in range(40 if meth in ('mrcbf', 'cccbf') else 200):
             x = np.array([rng.uniform(-1.6, -0.5), rng.uniform(-0.8, 0.8), rng.uniform(-0.8, 0.8)])
             P = rand_spd(rng, scale=0.03)
             u_des = np.array([rng.uniform(0.2, 1.0), rng.uniform(-1, 1)])
@@ -354,10 +354,14 @@ def test_every_filter_satisfies_its_constraints():
             if not res.feasible:
                 continue
             n_ok += 1
-            A_in, b_in = f.input_rows(lo, hi, res.cone == CONE_FORWARD)
-            assert np.all(np.array(A_in) @ res.u >= np.array(b_in) - 1e-7), (meth, res.u)
-            if meth == 'mrcbf':
-                assert np.all(soc_slack(mr_rows(obs, x, P, ETA3, 3.0, 0.2), res.u) >= -1e-5)
+            if res.cone == CONE_STOP:
+                assert vd > 0.0 and not np.any(res.u), (meth, res.u)
+            else:
+                A_in, b_in = f.input_rows(lo, hi, res.cone == CONE_FORWARD)
+                assert np.all(np.array(A_in) @ res.u >= np.array(b_in) - 1e-7), (meth, res.u)
+                assert abs(res.u[0]) >= vd - 1e-7, (meth, res.u)
+            if meth in ('mrcbf', 'cccbf'):
+                assert np.all(soc_slack(f.soc_rows(x, P), res.u) >= -1e-5), meth
             else:
                 rows = {'nominal': lambda: f.nominal_rows(x),
                         'trcbf': lambda: f.trcbf_rows(x, P, 1.0, 0.0, Q),
@@ -707,13 +711,88 @@ def test_closed_loop_blocked_path_with_reverse():
     if importlib.util.find_spec('cvxpy') is None:
         print('  (mrcbf skipped: cvxpy not installed)')
         return
-    rows = simulate(replace(base, method='mrcbf', v_dead=0.0), path, 0, 6.0, process_noise=False)
-    s = summarize(rows, len(base.obs_s))
-    g = np.array([[r['gt_x'], r['gt_y']] for r in rows])
-    assert not s['unsafe'], s
-    assert sum(r['feasible'] for r in rows) > len(rows) // 2, s       # the solver really runs
-    assert float(np.sum(np.hypot(*np.diff(g, axis=0).T))) > 1.0
-    print(f"  mrcbf solve p95 {s['solve_ms_p95']:.1f} ms (this machine)")
+    for meth in ('mrcbf', 'cccbf'):               # the yaml settings, deadband included
+        rows = simulate(replace(base, method=meth), path, 0, 6.0, process_noise=False)
+        s = summarize(rows, len(base.obs_s))
+        g = np.array([[r['gt_x'], r['gt_y']] for r in rows])
+        assert not s['unsafe'], (meth, s)
+        assert sum(r['feasible'] for r in rows) > len(rows) // 2, (meth, s)       # the solver really runs
+        assert float(np.sum(np.hypot(*np.diff(g, axis=0).T))) > 1.0, meth
+        print(f"  {meth} solve p95 {s['solve_ms_p95']:.1f} ms (this machine)")
+
+
+# ── CC-CBF (12-02) ────────────────────────────────────────────────────
+def test_norm_ppf():
+    # scipy.stats.norm.ppf 값
+    for p, ref in [(0.95, 1.6448536269514722), (0.99, 2.3263478740408408), (0.5, 0.0)]:
+        assert abs(norm_ppf(p) - ref) < 1e-9, p
+
+
+def _cc_phi(x, u, ob, k, d):
+    """Phi(x, u) = grad h(x)^T g(x) u + k h(x) on the pose state, disc at P."""
+    from trcbf_ros.core.model import g_matrix
+    dp = x[:2] - (ob.cx, ob.cy)
+    return float(2.0 * dp @ g_matrix(x[2], d)[:2, :] @ u + k * (dp @ dp - ob.rho ** 2))
+
+
+def test_cccbf_rows_are_the_linearized_chance_constraint():
+    """cc_rows: e^T u + f = Phi(xhat, u) and C u + d = z L^T grad_x Phi(xhat, u) (finite differences), pose state;
+    on the lifted state with two discs the same identity with the disc barrier."""
+    from trcbf_ros.core.cccbf import cc_rows
+    rng = np.random.default_rng(43)
+    ob, k, d, z = Obstacle(0.0, 0.0, 0.44), 2.0, 0.2, norm_ppf(0.99)
+    for _ in range(50):
+        x = np.array([rng.uniform(0.6, 1.6), rng.uniform(-1, 1), rng.uniform(-3, 3)])
+        P = rand_spd(rng)
+        u = np.array([rng.uniform(-0.5, 1.5), rng.uniform(-1, 1)])
+        (C, dd, e, f), = cc_rows([ob], x, P, z, k, d)
+        assert abs(e @ u + f - _cc_phi(x, u, ob, k, d)) < 1e-12
+        h = 1e-6
+        grad = np.array([(_cc_phi(x + h * np.eye(3)[i], u, ob, k, d) - _cc_phi(x - h * np.eye(3)[i], u, ob, k, d))
+                         / (2 * h) for i in range(3)])
+        assert np.allclose(C @ u + dd, z * np.linalg.cholesky(P).T @ grad, atol=1e-6)
+    obs = [Obstacle(0.0, 0.0, 0.32, e_, 0.20) for e_ in TWO_DISCS['disc_ell']]
+
+    def phi_l(zz, u, ob):
+        M = disc_map(ob.ell, True)
+        m = M @ zz - (ob.cx, ob.cy)
+        return float(2.0 * m @ M @ x_dot_any(zz, u, d, True) + k * (m @ m - ob.rho ** 2))
+
+    for _ in range(30):
+        th = rng.uniform(-3, 3)
+        zz = np.array([rng.uniform(0.6, 1.6), rng.uniform(-1, 1), math.cos(th), math.sin(th)])
+        P = rand_spd4(rng)
+        u = np.array([rng.uniform(-0.5, 1.5), rng.uniform(-1, 1)])
+        for row, ob in zip(cc_rows(obs, zz, P, z, k, d, lifted=True), obs, strict=True):
+            C, dd, e, f = row
+            assert abs(e @ u + f - phi_l(zz, u, ob)) < 1e-12
+            h = 1e-6
+            grad = np.array([(phi_l(zz + h * np.eye(4)[i], u, ob) - phi_l(zz - h * np.eye(4)[i], u, ob)) / (2 * h)
+                             for i in range(4)])
+            assert np.allclose(C @ u + dd, z * np.linalg.cholesky(P).T @ grad, atol=1e-6)
+
+
+def test_cccbf_chance_level():
+    """With a small covariance (Phi nearly linear over it) an input on the boundary of the CC-CBF row has
+    Pr(Phi(x, u) >= 0) close to gamma for x ~ N(xhat, P) (Monte Carlo)."""
+    from trcbf_ros.core.cccbf import cc_rows
+    rng = np.random.default_rng(47)
+    ob, k, d, gamma = Obstacle(0.0, 0.0, 0.44), 2.0, 0.2, 0.95
+    z = norm_ppf(gamma)
+    x = np.array([0.9, -0.3, 2.6])
+    P = np.diag([1e-4, 1e-4, 3e-4])
+    (C, dd, e, f), = cc_rows([ob], x, P, z, k, d)
+    # a speed v on the boundary along u = (v, 0): e_v v + f = || C_v v + dd ||  (bisection)
+    lo, hi = 0.0, 3.0
+    slack = lambda v: e[0] * v + f - np.linalg.norm(C[:, 0] * v + dd)  # noqa: E731
+    assert slack(lo) > 0 > slack(hi)
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        lo, hi = (mid, hi) if slack(mid) > 0 else (lo, mid)
+    u = np.array([lo, 0.0])
+    xs = rng.multivariate_normal(x, P, size=20000)
+    frac = np.mean([_cc_phi(xi, u, ob, k, d) >= 0.0 for xi in xs])
+    assert abs(frac - gamma) < 0.01, frac
 
 
 # ── 상태 (x, y, cos θ, sin θ) 와 원 두 개 (12-02) ───────────────────────
