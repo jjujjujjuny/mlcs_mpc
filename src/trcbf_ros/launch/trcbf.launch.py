@@ -159,7 +159,18 @@ def generate_launch_description():
             over['margin'] = truthy(arg('margin'))
         if arg('reverse'):
             over['reverse'] = truthy(arg('reverse'))
-        waypoint = over.get('waypoint_file', _ros_params(trcbf_cfg)['waypoint_file'])
+        # 시나리오: 옛 형식 (ROS 파라미터 덮어쓰기, scenario_side1.yaml) 은 그대로 넘기고, 새 형식 (경로 + 장애물,
+        # trcbf_ros/core/scenario.py) 은 경로 파일과 obs_s/obs_d/obs_r 로 바꿔 넘긴다. 만든 경로는 csv 로 써서 track_viz 에도
+        scen = scen_files(arg('scenario'))
+        scen_over, scen_wp = {}, None
+        if scen:
+            from trcbf_ros.core.scenario import launch_params
+            scen, scen_over, scen_wp = launch_params(scen[0], os.path.expanduser('~/.ros/trcbf_scenarios'))
+            if scen_over:
+                print(f"[trcbf.launch] 시나리오 {arg('scenario')}: 경로 {scen_wp}, 장애물 원 {len(scen_over['obs_s'])}개")
+        waypoint = over.get('waypoint_file') or scen_wp or _ros_params(trcbf_cfg)['waypoint_file']
+        if scen_over:
+            scen_over['waypoint_file'] = ParameterValue(str(scen_over['waypoint_file']), value_type=str)
         for k in STR_PARAMS:
             if k in over:
                 over[k] = ParameterValue(str(over[k]), value_type=str)
@@ -170,7 +181,6 @@ def generate_launch_description():
         safety = Node(package='mlcs_mpc', executable='safety_node', name='safety_node',
                       output='screen', parameters=[safety_cfg, track_cfg],
                       condition=IfCondition(LaunchConfiguration('safety')))
-        scen = scen_files(arg('scenario'))
         qv = arg('qv').lower()
         if qv not in ('', 'true', 'false', '1', '0', 'yes', 'no'):
             raise RuntimeError(f'qv:={arg("qv")} — true 또는 false')
@@ -180,7 +190,7 @@ def generate_launch_description():
                 raise RuntimeError(f'qv:=false 인데 {qp} 가 없다 (colcon build)')
             scen.append(qp)
         trcbf = Node(package='trcbf_ros', executable='trcbf_node', name='trcbf_node',
-                     output='screen', parameters=[trcbf_cfg] + scen + [over])
+                     output='screen', parameters=[trcbf_cfg] + ([scen_over] if scen_over else []) + scen + [over])
         viz = Node(package='mlcs_mpc', executable='track_viz', name='track_viz', output='screen',
                    parameters=[safety_cfg, track_cfg,
                                {'waypoint_file': ParameterValue(str(waypoint), value_type=str),

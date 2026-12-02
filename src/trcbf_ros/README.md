@@ -61,13 +61,38 @@ ros2 launch trcbf_ros trcbf.launch.py bench:=true
 # ④ 주행 (run 마다 로그 하나, noise seed = seed + run 번호)
 ros2 launch trcbf_ros trcbf.launch.py method:=trcbf noise:=aniso seed:=0 max_time:=60 tag:=S2
 
-# 비교 방법: method:=ball (TRCBF-ball), method:=mrcbf (MR-CBF, 아래 cvxpy 설치 필요)
+# 비교 방법: method:=ball (TRCBF-ball), method:=mrcbf (MR-CBF), method:=cccbf (CC-CBF) — mrcbf·cccbf 는 아래 cvxpy 설치 필요.
+#   모든 방법이 같은 설정 (입력 집합, 데드밴드, k_alpha, gamma) 으로 돈다
 ros2 launch trcbf_ros trcbf.launch.py method:=ball tag:=S2
 
 # 장애물을 경로 쪽으로 당긴 시나리오: 모든 장애물의 횡방향 거리 |d| [m] (좌우와 s 는 그대로)
 #   0.5 = 기본 (경로가 장애물 원 밖 6 cm), 0.3 = 경로가 원 안으로 0.14 m, 0 = 경로 위 (r_car 0.32 기준)
 ros2 launch trcbf_ros trcbf.launch.py obs_lateral:=0.3 tag:=L030
+
+# 시나리오 (경로 + 장애물): config/scenario_<이름>.yaml — side040 (= side1, 경로 옆 0.4 m), side030 (0.3 m), rect_demo (형식 예시)
+ros2 launch trcbf_ros trcbf.launch.py scenario:=side030 tag:=S030
 ```
+
+### 시나리오 파일 (12-02)
+
+`config/scenario_<이름>.yaml` (이름은 영문 소문자·숫자·밑줄, 제어판이 이 경로를 확인한다). 형식은 두 가지다.
+옛 형식은 `trcbf.yaml` 위에 덮어쓰는 ROS 파라미터 파일이고 (`scenario_side1.yaml`), 새 형식은 경로와 장애물을
+적는다. 필드 설명은 `trcbf_ros/core/scenario.py` 맨 위에 있다.
+
+```yaml
+name: side030
+path: {kind: file, file: o_track.csv}        # 또는 kind: oval (straight, radius) / rect (width, height, corner_radius)
+start: {s: 0.0}
+obstacles:
+  - {shape: circle, size: {r: 0.12}, at: {s: 3.05, d: 0.3}}   # s: 출발점에서 주행 방향으로, d: 주행 방향 왼쪽 +
+end: {laps: 1, time_limit: 60}
+```
+
+- 장애물 모양은 원과 직사각형 (필터에서는 원 여러 개로 덮인다). 타원과 움직이는 장애물은 형식에만 있고 아직 오류를 낸다.
+- 코드로 만든 경로 (oval, rect) 는 launch 가 `~/.ros/trcbf_scenarios/<이름>.csv` 로 써서 노드와 track_viz 에 넘긴다.
+- 장애물은 직선 구간에 둔다. 곡선 반지름이 최소 회전반경 0.83 m 에 가까운 곳에서는 비켜 갈 조향이 남지 않는다.
+- 미리보기: `python3 -m trcbf_ros.core.scenario side030 /tmp/side030.png`. 시뮬레이션 (TRCBF 저장소 `twin.py`) 도
+  같은 파일을 읽는다.
 
 **MR-CBF 를 쓸 때만** 젯슨에 cvxpy 와 Clarabel 을 설치한다. 젯슨의 numpy 는 1.26.x 로 묶여 있으므로
 (2.x 면 cv2·colcon 이 깨진다) 같이 고정한다:
@@ -101,7 +126,7 @@ $Q(v)$, 속도 데드밴드. 11-30 실차 로그 (바퀴가 명령을 0.2~0.4 s 
 
 | 키 | 값 | 뜻 |
 |---|---|---|
-| `method` | `trcbf` | none / nominal / trcbf / ball (TRCBF-ball) / mrcbf (MR-CBF) |
+| `method` | `trcbf` | none / nominal / trcbf / ball (TRCBF-ball) / mrcbf (MR-CBF) / cccbf (CC-CBF) |
 | `w_omega` | 0.1 | steering cost weight. QP 비용 $(v-v_d)^2 + w_\omega(\omega-\omega_d)^2$. 1 이면 장애물 앞에서 피하지 않고 서기만 한다 |
 | `reverse` | true | 후진 허용. 전진 cone 과 후진 cone 에서 각각 풀고 비용이 작은 쪽을 쓴다. 길이 막힌 장면에 필요했다 |
 | `v_rev_max` | 0.5 | 후진 속도 상한 [m/s]. 실제 상한은 min(`v_rev_max`, `v_ref`) |

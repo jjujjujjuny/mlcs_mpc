@@ -1,0 +1,14 @@
+# 시나리오 rect_demo (12-02): 형식 예시. 모서리를 둥글린 직사각형 경로 (o_track 과 같은 자리, 반시계) 에
+# 직사각형 장애물 하나와 원 장애물 하나. 직사각형은 필터에서 원 여러 개로 덮인다 (trcbf_ros/core/scenario.py).
+name: rect_demo
+description: rounded-rectangle path, a rect and a circle beside the straights
+path: {kind: rect, width: 3.0, height: 4.4, corner_radius: 1.0, center: [-0.16, 0.16], heading: 0.0, direction: ccw}
+start: {s: 0.0}
+obstacles:
+  - {shape: rect, size: {length: 0.40, width: 0.20}, at: {s: 2.6, d: 0.35}, angle: 0.0}
+  - {shape: circle, size: {r: 0.12}, at: {s: 9.8, d: -0.35}}
+end: {laps: 1, time_limit: 60}
+notes: >
+  An example of the format, not an experiment scene. Corner radius 1.0 m >= the car's minimum turning radius 0.83 m.
+  Both obstacles sit on straights (s 2.6: right straight s 2.07-4.47; s 9.8: left straight s 8.61-11.01). An obstacle
+  on a corner (tried s 8.3) left no room to steer around it (corner radius 1.0 m, car 0.83 m) and the car stopped.

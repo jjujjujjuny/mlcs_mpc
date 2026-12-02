@@ -920,6 +920,131 @@ def test_closed_loop_two_discs():
     assert np.mean([r['in_set'] for r in rows]) > 0.9
 
 
+
+# ── 시나리오 (12-02) ──────────────────────────────────────────────────
+CONFIG_DIR = os.path.join(PKG, 'config')
+WP_DIR = os.path.join(PKG, '..', 'mlcs_mpc', 'waypoints')
+
+
+def test_scenario_files_load():
+    """Every config/scenario_*.yaml goes through launch_params: legacy files on as parameter files, the others as
+    Config overrides that validate."""
+    import glob
+    import tempfile
+
+    from trcbf_ros.core.scenario import launch_params
+    files = sorted(glob.glob(os.path.join(CONFIG_DIR, 'scenario_*.yaml')))
+    assert files
+    with tempfile.TemporaryDirectory() as tmp:
+        for f in files:
+            pf, over, wp = launch_params(f, tmp, [WP_DIR])
+            if over:
+                assert not pf and os.path.isfile(wp), f
+                cfg = load_config(YAML, **over)
+                cfg.validate()
+                assert len(cfg.obs_s) == len(cfg.obs_d) == len(cfg.obs_r) > 0
+            else:
+                assert pf == [f]
+
+
+def test_scenario_side040_is_side1():
+    """The new-format side040 gives the car exactly the obstacles of the legacy side1 overlay on o_track."""
+    import tempfile
+
+    import yaml
+
+    from trcbf_ros.core.scenario import launch_params
+    with tempfile.TemporaryDirectory() as tmp:
+        _, over, wp = launch_params(os.path.join(CONFIG_DIR, 'scenario_side040.yaml'), tmp, [WP_DIR])
+    legacy = yaml.safe_load(open(os.path.join(CONFIG_DIR, 'scenario_side1.yaml')))['/**']['ros__parameters']
+    assert os.path.basename(wp) == 'o_track.csv'
+    for k in ('obs_s', 'obs_d', 'obs_r', 'obs_lateral'):
+        assert over[k] == legacy[k], k
+    path = load_path(wp)
+    a = load_config(YAML, **over).obstacles(path)
+    b = load_config(YAML, **{k: legacy[k] for k in ('obs_s', 'obs_d', 'obs_r', 'obs_lateral')}).obstacles(path)
+    assert a == b
+
+
+def test_scenario_generated_paths():
+    """oval / rect paths: closed, points ~SPACING apart, the lap length of the shape, turning radius >= R_MIN,
+    direction (signed area) as asked."""
+    from trcbf_ros.core.scenario import R_MIN, SPACING, build_path
+    specs = [({'kind': 'oval', 'straight': 2.0, 'radius': 0.9}, 2 * 2.0 + 2 * math.pi * 0.9),
+             ({'kind': 'rect', 'width': 3.0, 'height': 4.4, 'corner_radius': 1.0},
+              2 * (3.0 - 2.0) + 2 * (4.4 - 2.0) + 2 * math.pi * 1.0)]
+    for spec, length in specs:
+        for direction, sign in (('ccw', 1.0), ('cw', -1.0)):
+            xy, src = build_path(dict(spec, direction=direction, center=[0.3, -0.2], heading=0.4))
+            assert src == ''
+            seg = np.hypot(*np.diff(np.vstack([xy, xy[:1]]), axis=0).T)
+            assert abs(seg.sum() - length) < 0.01 * length, (spec, seg.sum(), length)
+            assert seg.max() < 1.6 * SPACING and seg.min() > 0.4 * SPACING, (spec, seg.min(), seg.max())
+            area = 0.5 * np.sum(xy[:, 0] * np.roll(xy[:, 1], -1) - np.roll(xy[:, 0], -1) * xy[:, 1])
+            assert np.sign(area) == sign
+            # radius of the circle through three consecutive points (straight parts give infinity)
+            p0, p1, p2 = xy, np.roll(xy, -1, axis=0), np.roll(xy, -2, axis=0)
+            a, b, c = (np.hypot(*(p1 - p0).T), np.hypot(*(p2 - p1).T), np.hypot(*(p2 - p0).T))
+            cross = np.abs((p1 - p0)[:, 0] * (p2 - p0)[:, 1] - (p1 - p0)[:, 1] * (p2 - p0)[:, 0])
+            radius = np.where(cross > 1e-12, a * b * c / np.maximum(2 * cross, 1e-300), np.inf)
+            assert radius.min() > 0.95 * R_MIN, (spec, radius.min())
+    for bad in ({'kind': 'oval', 'straight': 1.0, 'radius': 0.5},
+                {'kind': 'rect', 'width': 3.0, 'height': 3.0, 'corner_radius': 0.5},
+                {'kind': 'spiral'}):
+        try:
+            build_path(bad)
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+
+
+def test_rect_obstacle_cover():
+    """The discs of a rect obstacle cover the rectangle (sampled), also turned and with width > length."""
+    from trcbf_ros.core.scenario import rect_discs
+    rng = np.random.default_rng(53)
+    for (L, W, ang, n) in ((0.4, 0.2, 0.0, None), (0.6, 0.15, 0.7, None), (0.2, 0.5, -0.3, None), (0.4, 0.4, 0.2, 3)):
+        c = np.array([0.4, -0.2])
+        discs = rect_discs(c, ang, L, W, n)
+        u, v = np.array([math.cos(ang), math.sin(ang)]), np.array([-math.sin(ang), math.cos(ang)])
+        pts = c + rng.uniform(-L / 2, L / 2, (3000, 1)) * u + rng.uniform(-W / 2, W / 2, (3000, 1)) * v
+        inside = np.zeros(len(pts), bool)
+        for x, y, r in discs:
+            inside |= np.hypot(pts[:, 0] - x, pts[:, 1] - y) <= r + 1e-12
+        assert inside.all(), (L, W, ang)
+
+
+def test_scenario_start_and_unsupported():
+    """start s re-indexes the path (obstacle s from the start point); moving and ellipse obstacles and bad names
+    raise."""
+    from trcbf_ros.core.scenario import build
+    base = {'name': 'demo', 'path': {'kind': 'oval', 'straight': 2.0, 'radius': 1.0},
+            'obstacles': [{'shape': 'circle', 'size': {'r': 0.1}, 'at': {'s': 1.0, 'd': 0.3}}]}
+    a = build(base)
+    b = build(dict(base, start={'s': 2.0}))
+    assert np.hypot(*(b.path_xy[0] - a.path_xy[40])) < 1e-9      # 2.0 m = 40 points of 0.05 m
+    assert np.allclose(b.discs[0][:2], ClosedPathOf(b.path_xy).to_xy(1.0, 0.3))
+    for ob, exc in (({'shape': 'circle', 'size': {'r': 0.1}, 'at': {'s': 1.0}, 'motion': {'kind': 'constant'}},
+                     NotImplementedError),
+                    ({'shape': 'ellipse', 'size': {'a': 0.2, 'b': 0.1}, 'at': {'s': 1.0}}, NotImplementedError),
+                    ({'shape': 'triangle', 'size': {}, 'at': {'s': 1.0}}, ValueError)):
+        try:
+            build(dict(base, obstacles=[ob]))
+        except exc:
+            continue
+        raise AssertionError(ob)
+    try:
+        build(dict(base, name='Side 1'))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('bad name accepted')
+
+
+def ClosedPathOf(xy):  # noqa: N802
+    from trcbf_ros.core.frenet import ClosedPath
+    return ClosedPath(xy)
+
+
 if __name__ == '__main__':
     pats = sys.argv[1:]
     tests = [(n, f) for n, f in sorted(globals().items())
