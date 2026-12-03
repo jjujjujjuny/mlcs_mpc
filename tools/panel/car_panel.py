@@ -519,6 +519,14 @@ class Panel(QtWidgets.QWidget):
         self.tc_gamma.setToolTip('gamma:= — confidence level. 12-03 부터 기본 0.95 (12-01 실차는 0.99)')
         opt.addWidget(QtWidgets.QLabel('γ'))
         opt.addWidget(self.tc_gamma)
+        # 12-03: 주입 noise — 조합 표에는 안 넣는다 (γ 처럼 따로). 기본 iso = trcbf.yaml
+        self.tc_noise = nofocus(QtWidgets.QComboBox())
+        self.tc_noise.addItems(['iso', 'aniso'])
+        self.tc_noise.setToolTip('noise:= — mocap 에 주입하는 noise (trcbf.yaml)\n'
+                                 'iso = 위치 σ 0.05 m · heading 3°\n'
+                                 'aniso = 차체 기준 앞뒤 σ_par 0.15 m · 옆 σ_perp 0.03 m')
+        opt.addWidget(QtWidgets.QLabel('noise'))
+        opt.addWidget(self.tc_noise)
         opt.addStretch(1)
         g.addLayout(opt, 3, 0, 1, 6)
         self._tc_setting = False
@@ -573,7 +581,8 @@ class Panel(QtWidgets.QWidget):
                 f'qv:={str(self.tc_qv.isChecked()).lower()}',
                 f'k_alpha:={self.tc_ka.value():g}',
                 f'v_dead:={0.105 if self.tc_db.isChecked() else 0}',
-                f'gamma:={self.tc_gamma.currentText()}']
+                f'gamma:={self.tc_gamma.currentText()}',
+                f'noise:={self.tc_noise.currentText()}']
 
     def _tc_fill_scen(self, names):
         cur = self.tc_scen.currentData() if self.tc_scen.count() else 'side040'
