@@ -48,7 +48,7 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 LOG="${TMPDIR:-/tmp}/mlcs_laptop_bridge.log"
-if pgrep -f "$ZB" >/dev/null 2>&1; then
+if pgrep -f "^$ZB" >/dev/null 2>&1; then
     log "노트북 브리지가 이미 떠 있습니다 (제어판?) — 그대로 씁니다"
 else
     # ★ SSH 터널 안으로 (link.sh). 젯슨 브리지는 와이파이에 열려 있지 않다 (2026-11-11)

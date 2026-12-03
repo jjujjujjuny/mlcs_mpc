@@ -339,6 +339,7 @@ class Panel(QtWidgets.QWidget):
         self.ssh = Ssh(host, self)
         self.ros = RosLink()
         self.bridge = None
+        self.bridge_try = 0.0       # 마지막으로 브리지를 띄우려 한 때 (다시 띄우기 간격)
         self.rviz = None
         self.log_proc = None
         self.tail_tab = 'local'
@@ -973,7 +974,17 @@ class Panel(QtWidgets.QWidget):
         newest = min(vesc_age, state_age, solve_age,
                      pose_age if pose_age is not None else 1e9,
                      now - r.scan_t[-1] if r.scan_t else 1e9)
+        # ★ 닫힌 RViz 를 거둔다 — poll 이 waitpid 라 안 부르면 rviz2 가 <defunct> 로 남는다 (12-03 노트북)
+        if self.rviz is not None and self.rviz.poll() is not None:
+            self.rviz = None
         bridge_up = self.bridge is not None and self.bridge.poll() is None
+        # ★ 브리지가 없어지면 10 초마다 다시 띄운다. 예전엔 빌려 쓰던 브리지 (car.sh rviz 가 띄운 것) 가
+        #   그쪽이 닫히며 같이 내려가도 몰랐다 — 칩은 '토픽 안 옴', 브리지 프로세스는 없음 (12-03 노트북)
+        if not bridge_up and time.monotonic() - self.bridge_try > 10.0:
+            if self.bridge is not None:
+                self.note('노트북 브리지가 없어졌습니다 — 다시 띄웁니다 (로그: mlcs_panel_bridge.log·mlcs_laptop_bridge.log)')
+            self.start_bridge()
+            bridge_up = self.bridge is not None and self.bridge.poll() is None
         if not bridge_up:
             self.chip('link', '브리지 ✗', RED)
         elif newest < 2.0:
@@ -1191,14 +1202,18 @@ class Panel(QtWidgets.QWidget):
 
     # ───────── 노트북 쪽 프로그램 ─────────
     def start_bridge(self):
-        if subprocess.run(['pgrep', '-f', ZB], stdout=subprocess.DEVNULL).returncode == 0:
+        self.bridge_try = time.monotonic()
+        # ^ 로 실행 파일 경로로 시작하는 것만 — 경로가 명령줄에 든 셸 등을 브리지로 잘못 보지 않게
+        if subprocess.run(['pgrep', '-f', '^' + ZB], stdout=subprocess.DEVNULL).returncode == 0:
             self.note('노트북 브리지가 이미 떠 있습니다 — 그대로 씁니다')
             self.bridge = _Running()
             return
         if not os.access(ZB, os.X_OK):
             self.note(f'노트북 브리지 실행 파일이 없습니다: {ZB} (tools/zenoh/README.md)')
             return
-        log = open(os.path.join(os.environ.get('TMPDIR', '/tmp'), 'mlcs_panel_bridge.log'), 'w')
+        log = open(os.path.join(os.environ.get('TMPDIR', '/tmp'), 'mlcs_panel_bridge.log'), 'a')
+        log.write(f'\n=== {time.strftime("%F %T")} 제어판 → link.sh {self.host} ===\n')
+        log.flush()
         # ★ SSH 터널 안으로 (link.sh). 젯슨 브리지는 와이파이에 열려 있지 않다 (2026-11-11)
         #   닫을 때 killpg 로 link.sh·터널·브리지가 같이 내려간다
         self.bridge = subprocess.Popen(
@@ -1245,9 +1260,20 @@ class Panel(QtWidgets.QWidget):
 
 
 class _Running:
-    """이미 떠 있던 브리지 (우리가 띄운 게 아니라 닫을 때 안 죽인다)."""
+    """이미 떠 있던 브리지 (우리가 띄운 게 아니라 닫을 때 안 죽인다).
+    ★ 살아 있는지 실제로 본다 (3 초마다 pgrep). 예전엔 늘 '살아 있음' 이라, 띄운 쪽 (car.sh rviz) 이
+    닫히며 브리지를 내려도 제어판이 몰랐다 (12-03)."""
+    def __init__(self):
+        self.t = 0.0
+        self.alive = True
+
     def poll(self):
-        return None
+        now = time.monotonic()
+        if now - self.t > 3.0:
+            self.t = now
+            self.alive = subprocess.run(['pgrep', '-f', '^' + ZB],
+                                        stdout=subprocess.DEVNULL).returncode == 0
+        return None if self.alive else 0
 
 
 def main():
