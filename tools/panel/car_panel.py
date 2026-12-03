@@ -17,6 +17,7 @@ import os
 import re
 import signal
 import subprocess
+import shutil
 import sys
 import threading
 import time
@@ -1199,7 +1200,12 @@ class Panel(QtWidgets.QWidget):
     def open_rviz(self):
         if self.rviz is not None and self.rviz.poll() is None:
             return self.note('RViz 가 이미 떠 있습니다')
-        self.rviz = subprocess.Popen(['rviz2', '-d', os.path.join(ROOT, 'tools', 'zenoh', 'laptop.rviz')],
+        # ★ 저장소 판을 그대로 열면 닫을 때 자동 저장으로 덮어써 git pull 이 막힌다 (12-03).
+        #   매번 ~/.cache/mlcs/ 로 새로 복사해 사본을 연다 (laptop.sh 와 같다)
+        copy = os.path.expanduser('~/.cache/mlcs/laptop.rviz')
+        os.makedirs(os.path.dirname(copy), exist_ok=True)
+        shutil.copyfile(os.path.join(ROOT, 'tools', 'zenoh', 'laptop.rviz'), copy)
+        self.rviz = subprocess.Popen(['rviz2', '-d', copy],
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                      start_new_session=True)
 
