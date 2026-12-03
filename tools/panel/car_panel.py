@@ -13,6 +13,7 @@
   노트북 연결이 끊겨도 주행은 계속된다 (사용자 결정). 여기서 보내는 것은
   실행/정지/설정 명령과 '출발'(/mpc/go, 조이스틱 B 와 같음)뿐이다.
 """
+import math
 import os
 import re
 import signal
@@ -157,6 +158,20 @@ def parse_usage(script, text):
 # ─────────────────────────────────────────────────────────────────────
 #  ROS — 브리지로 온 토픽을 받아 둔다 (rclpy 가 없으면 보기만 빠진다)
 # ─────────────────────────────────────────────────────────────────────
+# 차 상자 — track_viz.py 기본값과 같은 수치 (실측). /viz/car 를 노트북에서 그릴 때 쓴다
+CAR_WHEELBASE, CAR_LEN, CAR_WIDTH, CAR_REAR_OH = 0.33, 0.505, 0.27, 0.075
+
+
+def mocap_ref_point():
+    """/mpc/state 기준점 (src/mlcs_mpc/config/mocap.yaml 의 ref_point, 11-26 부터 front). 못 읽으면 rear."""
+    try:
+        with open(os.path.join(ROOT, 'src', 'mlcs_mpc', 'config', 'mocap.yaml'), encoding='utf-8') as f:
+            m = re.search(r'^\s*ref_point:\s*[\'"]?(front|rear)', f.read(), re.M)
+        return m.group(1) if m else 'rear'
+    except OSError:
+        return 'rear'
+
+
 class RosLink:
     def __init__(self):
         self.ok = False
@@ -175,6 +190,9 @@ class RosLink:
         self.hstatus = ''
         self.hstatus_t = 0.0
         self.go_pub = None
+        self.car_pub = None
+        self.draw_car = False       # 12-03: hmpc 모드일 때만 노트북에서 /viz/car (set_draw_car)
+        self.car_ref = mocap_ref_point()
         try:
             import rclpy
             from geometry_msgs.msg import PoseStamped
@@ -200,6 +218,15 @@ class RosLink:
         except ImportError:
             self.err = 'vesc_msgs 없음 — 배터리 표시 꺼짐 (./car.sh panel 로 실행하면 빌드한다)'
         self.go_pub = n.create_publisher(Bool, '/mpc/go', 10)
+        # ★ 12-03: hmpc 모드의 차 (/viz/car) 는 노트북에서 그린다. 젯슨 track_viz 로 그리면 /mpc/state 200 Hz 를
+        #   파이썬으로 받는 것만으로 젯슨 코어 하나의 22~29 %. 여기는 브리지가 20 Hz 로 준다.
+        #   노트북 브리지는 /initialpose 만 젯슨으로 넘긴다 (laptop.json5) — /viz/car 는 노트북 안에만
+        try:
+            from visualization_msgs.msg import Marker, MarkerArray
+            self.Marker, self.MarkerArray = Marker, MarkerArray
+            self.car_pub = n.create_publisher(MarkerArray, '/viz/car', 10)
+        except ImportError:
+            pass
         self.ok = True
         threading.Thread(target=rclpy.spin, args=(n,), daemon=True).start()
 
@@ -218,6 +245,48 @@ class RosLink:
             v = m.twist.twist.linear
             self.speed = (v.x ** 2 + v.y ** 2) ** 0.5
             self.state_t = time.monotonic()
+        if self.draw_car and self.car_pub is not None:
+            self._car(m)
+
+    def set_draw_car(self, on):
+        """hmpc 모드일 때만 켠다 (TRCBF 는 젯슨 track_viz 가 /viz/car 를 낸다 — 겹치지 않게). 끌 때 지운다."""
+        if self.draw_car and not on and self.car_pub is not None:
+            mk = self.Marker()
+            mk.header.frame_id = 'map'
+            mk.action = self.Marker.DELETEALL
+            self.car_pub.publish(self.MarkerArray(markers=[mk]))
+        self.draw_car = on
+
+    def _car(self, m):
+        """track_viz.py _state_cb 와 같은 그림: 뒤축 중심 기준 상자 + 앞 방향 화살표."""
+        from geometry_msgs.msg import Point
+        p, q = m.pose.pose.position, m.pose.pose.orientation
+        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        x, y = p.x, p.y
+        if self.car_ref == 'front':         # 앞축 중심 → 뒤축 중심
+            x -= CAR_WHEELBASE * math.cos(yaw)
+            y -= CAR_WHEELBASE * math.sin(yaw)
+        off = CAR_LEN / 2.0 - CAR_REAR_OH
+        body = self.Marker()
+        body.header = m.header
+        body.header.frame_id = 'map'
+        body.ns, body.id, body.type, body.action = 'car', 0, self.Marker.CUBE, self.Marker.ADD
+        body.pose.position.x = x + math.cos(yaw) * off
+        body.pose.position.y = y + math.sin(yaw) * off
+        body.pose.position.z = 0.05
+        body.pose.orientation.z = math.sin(yaw / 2.0)
+        body.pose.orientation.w = math.cos(yaw / 2.0)
+        body.scale.x, body.scale.y, body.scale.z = CAR_LEN, CAR_WIDTH, 0.10
+        body.color.r, body.color.g, body.color.b, body.color.a = 0.2, 0.6, 1.0, 0.8
+        ar = self.Marker()
+        ar.header = body.header
+        ar.ns, ar.id, ar.type, ar.action = 'car', 1, self.Marker.ARROW, self.Marker.ADD
+        ar.scale.x, ar.scale.y, ar.scale.z = 0.04, 0.08, 0.08
+        ar.color.r, ar.color.g, ar.color.b, ar.color.a = 1.0, 0.3, 0.0, 1.0
+        ar.pose.orientation.w = 1.0
+        ar.points = [Point(x=x, y=y, z=0.12),
+                     Point(x=x + math.cos(yaw) * 0.35, y=y + math.sin(yaw) * 0.35, z=0.12)]
+        self.car_pub.publish(self.MarkerArray(markers=[body, ar]))
 
     def _solve(self, m):
         with self.lock:
@@ -945,6 +1014,8 @@ class Panel(QtWidgets.QWidget):
         self.b_int.setEnabled(session)
         self.b_kill.setEnabled(alive)
         self.b_go.setEnabled(alive and (s.get('hmpc') == '1' or s.get('trcbf') == '1') and self.ros.ok)
+        # 차 (/viz/car) 는 hmpc 일 때 노트북에서 그린다. TRCBF 는 젯슨 track_viz 가 낸다 (12-03)
+        self.ros.set_draw_car(alive and s.get('hmpc') == '1' and s.get('trcbf') != '1')
         self.b_term.setEnabled(alive)
         self.b_savemap.setEnabled(mapping and s.get('job') != '1')
         self.b_maptrack.setEnabled(alive and not mapping and s.get('job') != '1')
