@@ -9,7 +9,7 @@ and c rises linearly from 1 right after an update to c_max at the next scheduled
 (Corollary 2). For the EKF kappa_k is not known in advance; the bound kappa <= 1 is used
 (Remark 2), so the probabilistic statement is approximate.
 
-chi2 quantiles are computed here for k <= 3 degrees of freedom (closed-form CDFs), so the node
+chi2 quantiles are computed here for k <= 4 degrees of freedom (4: the lifted state) (closed-form CDFs), so the node
 needs no scipy and no hand-typed constants.
 """
 
@@ -19,7 +19,7 @@ CHI2_BISECT_ITERS = 200
 
 
 def chi2_cdf(k, x):
-    """CDF of chi^2 with k in {1, 2, 3} degrees of freedom."""
+    """CDF of chi^2 with k in {1, 2, 3, 4} degrees of freedom."""
     if x <= 0.0:
         return 0.0
     if k == 1:
@@ -28,11 +28,13 @@ def chi2_cdf(k, x):
         return 1.0 - math.exp(-x / 2.0)
     if k == 3:
         return math.erf(math.sqrt(x / 2.0)) - math.sqrt(2.0 * x / math.pi) * math.exp(-x / 2.0)
-    raise ValueError(f'chi2_cdf implemented for k <= 3, got {k}')
+    if k == 4:
+        return 1.0 - math.exp(-x / 2.0) * (1.0 + x / 2.0)
+    raise ValueError(f'chi2_cdf implemented for k <= 4, got {k}')
 
 
 def chi2_ppf(k, p):
-    """Quantile of chi^2_k by bisection (k <= 3, 0 < p < 1)."""
+    """Quantile of chi^2_k by bisection (k <= 4, 0 < p < 1)."""
     if not 0.0 < p < 1.0:
         raise ValueError(f'p must be in (0, 1), got {p}')
     lo, hi = 0.0, 1.0
@@ -41,6 +43,21 @@ def chi2_ppf(k, p):
     for _ in range(CHI2_BISECT_ITERS):
         mid = 0.5 * (lo + hi)
         if chi2_cdf(k, mid) < p:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+
+def norm_ppf(p):
+    """Standard normal quantile Phi^{-1}(p) by bisection on the CDF (0 < p < 1); z_gamma of CC-CBF."""
+    if not 0.0 < p < 1.0:
+        raise ValueError(f'p must be in (0, 1), got {p}')
+    lo, hi = -40.0, 40.0
+    for _ in range(CHI2_BISECT_ITERS):
+        mid = 0.5 * (lo + hi)
+        if 0.5 * (1.0 + math.erf(mid / math.sqrt(2.0))) < p:
             lo = mid
         else:
             hi = mid

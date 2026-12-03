@@ -28,6 +28,13 @@
     wheelbase: 0.33             # mlcs_mpc vehicle.yaml 실측
     d: 0.2                      # control point: 뒤축에서 앞으로 d. 조향이 ṗ 에 d 배로 들어간다
     r_car: 0.32                 # control point 중심으로 차체(0.505 x 0.27)를 덮는 원. d=0.2 면 최소 0.31. 11-30 은 0.35
+    # 차체를 원 여러 개로 덮기: 원 k 의 중심은 P + disc_ell[k]·(cos θ, sin θ), 반지름 disc_r[k] (0 이하 = r_car).
+    # 기본 [0.0], [0.0] = 원 하나 (중심 P, 반지름 r_car). P 밖의 원은 lifted: true 가 필요하다.
+    # 두 원 (12-02 시뮬레이션): disc_ell [-0.14875, 0.10375], disc_r [0.20, 0.20], lifted true, eta_dof 4
+    disc_ell: [0.0]
+    disc_r: [0.0]
+    lifted: false               # 상태 (x, y, cos θ, sin θ): 원 중심이 상태에 선형이라 barrier 가 이차식으로 남는다. eta_dof 4 필요
+    sigma_r: 0.01               # lifted EKF 에서 (cos, sin) 측정의 반지름 방향 noise (R 을 양정치로)
 
     # ── 입력 집합 U [m/s] ───────────────────────────────────────────
     v_min: 0.0                  # 0 이면 filter 가 멈출 수 있다. 0.2 로 두면 장애물 앞에서 QP 가 infeasible
@@ -49,10 +56,12 @@
     method: 'trcbf'             # none | nominal (x̂ 에서 CBF) | trcbf | ball (TRCBF-ball) | mrcbf (MR-CBF, cvxpy 필요)
     w_omega: 0.1                # steering cost weight: (v − v_des)² + w_omega (ω − ω_des)². 1 이면 장애물 앞에서 서기만 한다 (시뮬)
     margin: false               # true: Corollary 2 의 c(t) (측정 사이 ellipse 를 키움). README 의 "알려진 문제" 참고
-    gamma: 0.99                 # confidence level → η_γ = χ²_{3,γ} = 11.34 (0.95 면 7.81; 직선 sweep 에서 0.99 가 unsafe 가 적었다)
+    gamma: 0.95                 # confidence level → η_γ = χ²_{3,γ} = 7.81 (0.99 면 11.34). 12-03 에 논문의 다른 실험과 맞춰 0.99 → 0.95 (후보 4개 시뮬레이션에서 TRCBF 안전 그대로, 2–4 cm 더 붙음)
     epsilon: 0.05               # update 1회당 위반 확률 (margin=true 일 때)
     kappa: 1.0                  # κ_k 상한 (EKF 는 미리 모르므로 1)
     k_alpha: 1.0                # α(B) = k_alpha·B [1/s]. 11-30 은 10: 실차 obs1 에서 안전 원 안 10~17 cm 까지 들어가 멈췄다. 실차 맞춤 트윈에서 10 은 360 run 중 원 안 239 (1.0 m/s), 93 (0.5 m/s); 1 인 A·B·C (0.5, 0.75 m/s) 는 0
+    alpha_form: 'linear'        # α 모양: linear = k_alpha·B | sat = k_alpha·B/(1 + k_alpha·B/alpha_a) | sqrt = k_alpha·B/√(1 + k_alpha²·B/alpha_a²). 모두 B=0 기울기가 k_alpha
+    alpha_a: 0.0                # sat: 멀리서 α 의 상한 [m²/s] · sqrt: 멀리서 α ≈ alpha_a·√B, 즉 접근 속도 상한 alpha_a/2 [m/s]
 
     # ── 측정 (mocap + 주입 noise) 과 EKF ─────────────────────────────
     noise: 'iso'                # iso | aniso (차체 기준 앞뒤 sigma_par, 옆 sigma_perp)
@@ -69,7 +78,7 @@
     q_theta: 0.0005             # [rad²/s]
     q_pos_v: 0.008              # [m²/m]
     q_theta_v: 0.02             # [rad²/m]
-    eta_dof: 3                  # η = χ²_{eta_dof,γ}. 3 = 자세 전체, 2 = 위치만 (barrier 가 위치에만 달려 있어 충분, 타원이 작아진다)
+    eta_dof: 3                  # η = χ²_{eta_dof,γ}. 3 = 자세 전체, 2 = 위치만 (barrier 가 위치에만 달려 있어 충분, 타원이 작아진다). lifted 면 4
 
     # ── nominal controller (pure pursuit) ───────────────────────────
     waypoint_file: 'o_track.csv'   # ★ 11-30: O자 (파일 순서 = 시계 방향, 메인 PC PP 시뮬과 같음). 원래 '1108_5_track_mocap.csv'

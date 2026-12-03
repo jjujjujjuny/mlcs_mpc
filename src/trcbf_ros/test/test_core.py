@@ -20,9 +20,10 @@ sys.path.insert(0, PKG)
 from trcbf_ros.core import qp  # noqa: E402
 from trcbf_ros.core.controller import Config, TrcbfController, load_config  # noqa: E402
 from trcbf_ros.core.ekf import MeasurementSource, PoseEKF, meas_cov  # noqa: E402
-from trcbf_ros.core.filter import CONE_FORWARD, CONE_REVERSE, H_OBS, Obstacle, SafetyFilter  # noqa: E402
-from trcbf_ros.core.margin import UpdateMargin, chi2_cdf, chi2_ppf  # noqa: E402
-from trcbf_ros.core.model import omega_to_steer, p_dot, rear_to_point, state_to_rear, x_dot  # noqa: E402
+from trcbf_ros.core.filter import CONE_FORWARD, CONE_REVERSE, CONE_STOP, H_OBS, Obstacle, SafetyFilter  # noqa: E402
+from trcbf_ros.core.margin import UpdateMargin, chi2_cdf, chi2_ppf, norm_ppf  # noqa: E402
+from trcbf_ros.core.model import (disc_map, lift, omega_to_steer, p_dot, p_dot_any, rear_to_point,  # noqa: E402
+                                  state_to_rear, unlift, x_dot, x_dot_any)
 from trcbf_ros.core.pursuit import PurePursuit, load_path  # noqa: E402
 from trcbf_ros.core.trs import kkt_residuals, trs_solve  # noqa: E402
 
@@ -46,7 +47,8 @@ def robust_value(x, P, ob, eta=ETA3):
 def test_chi2_quantiles():
     # scipy.stats.chi2.ppf 값
     for k, p, ref in [(1, 0.95, 3.841458820694124), (2, 0.95, 5.991464547107979),
-                      (3, 0.95, 7.814727903251178), (3, 0.99, 11.344866730144373)]:
+                      (3, 0.95, 7.814727903251178), (3, 0.99, 11.344866730144373),
+                      (4, 0.99, 13.276704135987622)]:
         assert abs(chi2_ppf(k, p) - ref) < 1e-9, (k, p)
         assert abs(chi2_cdf(k, ref) - p) < 1e-12
 
@@ -104,6 +106,43 @@ def test_trcbf_row_is_dB_dt():
 
         fd = (at(h) - at(-h)) / (2 * h)
         assert abs(fd - pred) <= 1e-6 * (1 + abs(fd)), (fd, pred)
+
+
+def test_alpha_forms():
+    """alpha(B): slope k_alpha at 0 and k_alpha B for B < 0 in every form; sat -> a and sqrt ->
+    a sqrt(B) far away; never above k_alpha B; the trcbf row carries alpha(B) (a^T u - b - alpha(B)
+    is the same dB/dt for every form)."""
+    k, a = 7.0, 2.0
+    lin = SafetyFilter([], 'trcbf', 0.2, 0.33, k, ETA3, 0.0, 1.5, 0.38)
+    sat = SafetyFilter([], 'trcbf', 0.2, 0.33, k, ETA3, 0.0, 1.5, 0.38, alpha_form='sat', alpha_a=a)
+    sq = SafetyFilter([], 'trcbf', 0.2, 0.33, k, ETA3, 0.0, 1.5, 0.38, alpha_form='sqrt', alpha_a=a)
+    for f in (sat, sq):
+        assert abs(f.alpha(1e-9) / 1e-9 - k) < 1e-5
+        assert f.alpha(-0.3) == lin.alpha(-0.3) == -0.3 * k
+        for B in (1e-3, 0.1, 1.0, 10.0):
+            assert 0.0 < f.alpha(B) <= k * B
+    assert abs(sat.alpha(1e6) - a) < 1e-3 * a
+    assert abs(sq.alpha(1e6) / (a * 1e3) - 1.0) < 1e-3
+    ob = Obstacle(0.0, 0.0, 0.47)
+    rng = np.random.default_rng(3)
+    Q = np.diag([2e-3, 2e-3, 5e-3])
+    for _ in range(50):
+        x = np.array([rng.uniform(0.8, 2), rng.uniform(-1.5, 1.5), rng.uniform(-3, 3)])
+        P = rand_spd(rng)
+        u = np.array([rng.uniform(0.0, 1.5), rng.uniform(-1, 1)])
+        ref = None
+        for f in (lin, sat, sq):
+            f.obstacles = [ob]
+            A, b, infos = f.trcbf_rows(x, P, 1.0, 0.0, Q)
+            d = A[0] @ u - b[0] - f.alpha(infos[0].B)
+            ref = d if ref is None else ref
+            assert abs(d - ref) <= 1e-9 * (1 + abs(ref))
+    for bad in (dict(alpha_form='sat'), dict(alpha_form='cubic', alpha_a=1.0)):
+        try:
+            SafetyFilter([], 'trcbf', 0.2, 0.33, k, ETA3, 0.0, 1.5, 0.38, **bad)
+        except ValueError:
+            continue
+        raise AssertionError(bad)
 
 
 def test_ball_row_is_dB_dt():
@@ -280,7 +319,7 @@ def test_deadband_input_set():
                       v_dead=VD)
     u1, ok1, _, cone = gd.project([0.5, 0.0], [[-1.0, 0.0]], [-0.05])
     assert ok1 and cone == CONE_STOP and not np.any(u1)
-    for bad in (dict(v_dead=1.5), dict(v_dead=0.1, method='mrcbf'), dict(v_dead=-0.1)):
+    for bad in (dict(v_dead=1.5), dict(v_dead=-0.1), dict(method='cccbf', alpha_form='sqrt', alpha_a=2.0)):
         try:
             from dataclasses import replace
             replace(Config(), **bad).validate()
@@ -290,23 +329,23 @@ def test_deadband_input_set():
 
 
 def test_every_filter_satisfies_its_constraints():
-    """The returned u lies in the chosen cone and satisfies the method's own obstacle constraints
-    (mrcbf: its second-order cones; skipped without cvxpy)."""
+    """The returned u lies in the chosen cone (or is the deadband's stop) and satisfies the method's own obstacle
+    constraints (mrcbf, cccbf: their second-order cones; skipped without cvxpy), without and with the deadband."""
     import importlib.util
     methods = ['nominal', 'trcbf', 'ball']
     if importlib.util.find_spec('cvxpy') is not None:
-        methods.append('mrcbf')
+        methods += ['mrcbf', 'cccbf']
     else:
-        print('  (mrcbf skipped: cvxpy not installed)')
-    from trcbf_ros.core.mrcbf import mr_rows, soc_slack
+        print('  (mrcbf, cccbf skipped: cvxpy not installed)')
+    from trcbf_ros.core.socp import soc_slack
     rng = np.random.default_rng(18)
     obs = [Obstacle(0.0, 0.0, 0.47), Obstacle(0.9, 0.6, 0.47)]
     Q = np.diag([2e-3, 2e-3, 5e-3])
-    for meth in methods:
+    for meth, vd in [(m, v) for m in methods for v in (0.0, 0.105)]:
         f = SafetyFilter(obs, meth, 0.2, 0.33, 3.0, ETA3, 0.0, 1.0, 0.38, w_omega=0.1,
-                         reverse=True, v_rev=0.5)
+                         reverse=True, v_rev=0.5, v_dead=vd, gamma=0.99)
         n_ok = 0
-        for _ in range(60 if meth == 'mrcbf' else 200):
+        for _ in range(40 if meth in ('mrcbf', 'cccbf') else 200):
             x = np.array([rng.uniform(-1.6, -0.5), rng.uniform(-0.8, 0.8), rng.uniform(-0.8, 0.8)])
             P = rand_spd(rng, scale=0.03)
             u_des = np.array([rng.uniform(0.2, 1.0), rng.uniform(-1, 1)])
@@ -315,10 +354,14 @@ def test_every_filter_satisfies_its_constraints():
             if not res.feasible:
                 continue
             n_ok += 1
-            A_in, b_in = f.input_rows(lo, hi, res.cone == CONE_FORWARD)
-            assert np.all(np.array(A_in) @ res.u >= np.array(b_in) - 1e-7), (meth, res.u)
-            if meth == 'mrcbf':
-                assert np.all(soc_slack(mr_rows(obs, x, P, ETA3, 3.0, 0.2), res.u) >= -1e-5)
+            if res.cone == CONE_STOP:
+                assert vd > 0.0 and not np.any(res.u), (meth, res.u)
+            else:
+                A_in, b_in = f.input_rows(lo, hi, res.cone == CONE_FORWARD)
+                assert np.all(np.array(A_in) @ res.u >= np.array(b_in) - 1e-7), (meth, res.u)
+                assert abs(res.u[0]) >= vd - 1e-7, (meth, res.u)
+            if meth in ('mrcbf', 'cccbf'):
+                assert np.all(soc_slack(f.soc_rows(x, P), res.u) >= -1e-5), meth
             else:
                 rows = {'nominal': lambda: f.nominal_rows(x),
                         'trcbf': lambda: f.trcbf_rows(x, P, 1.0, 0.0, Q),
@@ -605,7 +648,7 @@ def test_yaml_config_loads():
         return
     cfg = load_config(YAML)
     cfg.validate()
-    assert cfg.method == 'trcbf' and cfg.reverse and cfg.w_omega == 0.1 and cfg.gamma == 0.99
+    assert cfg.method == 'trcbf' and cfg.reverse and cfg.w_omega == 0.1 and cfg.gamma == 0.95
     assert cfg.v_rev() == min(cfg.v_rev_max, cfg.v_ref)
     assert cfg.steer_map_cmd == Config().steer_map_cmd          # not in the yaml: from hmpc.yaml
 
@@ -668,13 +711,338 @@ def test_closed_loop_blocked_path_with_reverse():
     if importlib.util.find_spec('cvxpy') is None:
         print('  (mrcbf skipped: cvxpy not installed)')
         return
-    rows = simulate(replace(base, method='mrcbf', v_dead=0.0), path, 0, 6.0, process_noise=False)
-    s = summarize(rows, len(base.obs_s))
+    for meth in ('mrcbf', 'cccbf'):               # the yaml settings, deadband included
+        rows = simulate(replace(base, method=meth), path, 0, 6.0, process_noise=False)
+        s = summarize(rows, len(base.obs_s))
+        g = np.array([[r['gt_x'], r['gt_y']] for r in rows])
+        assert not s['unsafe'], (meth, s)
+        assert sum(r['feasible'] for r in rows) > len(rows) // 2, (meth, s)       # the solver really runs
+        assert float(np.sum(np.hypot(*np.diff(g, axis=0).T))) > 1.0, meth
+        print(f"  {meth} solve p95 {s['solve_ms_p95']:.1f} ms (this machine)")
+
+
+# ── CC-CBF (12-02) ────────────────────────────────────────────────────
+def test_norm_ppf():
+    # scipy.stats.norm.ppf 값
+    for p, ref in [(0.95, 1.6448536269514722), (0.99, 2.3263478740408408), (0.5, 0.0)]:
+        assert abs(norm_ppf(p) - ref) < 1e-9, p
+
+
+def _cc_phi(x, u, ob, k, d):
+    """Phi(x, u) = grad h(x)^T g(x) u + k h(x) on the pose state, disc at P."""
+    from trcbf_ros.core.model import g_matrix
+    dp = x[:2] - (ob.cx, ob.cy)
+    return float(2.0 * dp @ g_matrix(x[2], d)[:2, :] @ u + k * (dp @ dp - ob.rho ** 2))
+
+
+def test_cccbf_rows_are_the_linearized_chance_constraint():
+    """cc_rows: e^T u + f = Phi(xhat, u) and C u + d = z L^T grad_x Phi(xhat, u) (finite differences), pose state;
+    on the lifted state with two discs the same identity with the disc barrier."""
+    from trcbf_ros.core.cccbf import cc_rows
+    rng = np.random.default_rng(43)
+    ob, k, d, z = Obstacle(0.0, 0.0, 0.44), 2.0, 0.2, norm_ppf(0.99)
+    for _ in range(50):
+        x = np.array([rng.uniform(0.6, 1.6), rng.uniform(-1, 1), rng.uniform(-3, 3)])
+        P = rand_spd(rng)
+        u = np.array([rng.uniform(-0.5, 1.5), rng.uniform(-1, 1)])
+        (C, dd, e, f), = cc_rows([ob], x, P, z, k, d)
+        assert abs(e @ u + f - _cc_phi(x, u, ob, k, d)) < 1e-12
+        h = 1e-6
+        grad = np.array([(_cc_phi(x + h * np.eye(3)[i], u, ob, k, d) - _cc_phi(x - h * np.eye(3)[i], u, ob, k, d))
+                         / (2 * h) for i in range(3)])
+        assert np.allclose(C @ u + dd, z * np.linalg.cholesky(P).T @ grad, atol=1e-6)
+    obs = [Obstacle(0.0, 0.0, 0.32, e_, 0.20) for e_ in TWO_DISCS['disc_ell']]
+
+    def phi_l(zz, u, ob):
+        M = disc_map(ob.ell, True)
+        m = M @ zz - (ob.cx, ob.cy)
+        return float(2.0 * m @ M @ x_dot_any(zz, u, d, True) + k * (m @ m - ob.rho ** 2))
+
+    for _ in range(30):
+        th = rng.uniform(-3, 3)
+        zz = np.array([rng.uniform(0.6, 1.6), rng.uniform(-1, 1), math.cos(th), math.sin(th)])
+        P = rand_spd4(rng)
+        u = np.array([rng.uniform(-0.5, 1.5), rng.uniform(-1, 1)])
+        for row, ob in zip(cc_rows(obs, zz, P, z, k, d, lifted=True), obs, strict=True):
+            C, dd, e, f = row
+            assert abs(e @ u + f - phi_l(zz, u, ob)) < 1e-12
+            h = 1e-6
+            grad = np.array([(phi_l(zz + h * np.eye(4)[i], u, ob) - phi_l(zz - h * np.eye(4)[i], u, ob)) / (2 * h)
+                             for i in range(4)])
+            assert np.allclose(C @ u + dd, z * np.linalg.cholesky(P).T @ grad, atol=1e-6)
+
+
+def test_cccbf_chance_level():
+    """With a small covariance (Phi nearly linear over it) an input on the boundary of the CC-CBF row has
+    Pr(Phi(x, u) >= 0) close to gamma for x ~ N(xhat, P) (Monte Carlo)."""
+    from trcbf_ros.core.cccbf import cc_rows
+    rng = np.random.default_rng(47)
+    ob, k, d, gamma = Obstacle(0.0, 0.0, 0.44), 2.0, 0.2, 0.95
+    z = norm_ppf(gamma)
+    x = np.array([0.9, -0.3, 2.6])
+    P = np.diag([1e-4, 1e-4, 3e-4])
+    (C, dd, e, f), = cc_rows([ob], x, P, z, k, d)
+    # a speed v on the boundary along u = (v, 0): e_v v + f = || C_v v + dd ||  (bisection)
+    lo, hi = 0.0, 3.0
+    slack = lambda v: e[0] * v + f - np.linalg.norm(C[:, 0] * v + dd)  # noqa: E731
+    assert slack(lo) > 0 > slack(hi)
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        lo, hi = (mid, hi) if slack(mid) > 0 else (lo, mid)
+    u = np.array([lo, 0.0])
+    xs = rng.multivariate_normal(x, P, size=20000)
+    frac = np.mean([_cc_phi(xi, u, ob, k, d) >= 0.0 for xi in xs])
+    assert abs(frac - gamma) < 0.01, frac
+
+
+# ── 상태 (x, y, cos θ, sin θ) 와 원 두 개 (12-02) ───────────────────────
+TWO_DISCS = dict(disc_ell=[-0.14875, 0.10375], disc_r=[0.20, 0.20], lifted=True, eta_dof=4)
+
+
+def test_lifted_dynamics_match_pose():
+    """From lift(x0) the lifted ODE stays lift(x(t)) of the pose ODE (same u, RK4 steps)."""
+    rng = np.random.default_rng(31)
+
+    def rk4(f, x, h):
+        k1 = f(x)
+        k2 = f(x + 0.5 * h * k1)
+        k3 = f(x + 0.5 * h * k2)
+        k4 = f(x + h * k3)
+        return x + h / 6.0 * (k1 + 2 * k2 + 2 * k3 + k4)
+
+    for _ in range(20):
+        x = np.array([rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-3, 3)])
+        z = lift(x)
+        u = np.array([rng.uniform(-0.5, 1.5), rng.uniform(-1.5, 1.5)])
+        for _ in range(100):
+            x = rk4(lambda s: x_dot(s, u, 0.2), x, 0.01)
+            z = rk4(lambda s: x_dot_any(s, u, 0.2, True), z, 0.01)
+        assert np.max(np.abs(lift(x) - z)) < 1e-9
+        assert np.max(np.abs(unlift(z)[:2] - x[:2])) < 1e-9
+
+
+def rand_spd4(rng):
+    A = rng.normal(size=(4, 4)) * 0.05
+    return A @ A.T + np.diag([4e-4, 4e-4, 1e-3, 1e-3])
+
+
+def test_disc_rows_are_dB_dt_lifted():
+    """Two discs on the lifted state, Q(v): on each cone (a -/+ s_v e_v)^T u - b - alpha(B) = d/dt B
+    along the lifted EKF prediction, B = min over E(P) of ||M_k z - c||^2 - rho^2 (Theorem 1 as is)."""
+    rng = np.random.default_rng(37)
+    obs = [Obstacle(0.0, 0.0, 0.32, e, 0.20) for e in TWO_DISCS['disc_ell']]
+    eta = chi2_ppf(4, 0.99)
+    f = SafetyFilter(obs, 'trcbf', 0.2, 0.33, 3.0, eta, 0.0, 1.5, 0.38, lifted=True)
+    Q, Q_v = np.diag([2e-4, 2e-4, 5e-4, 5e-4]), np.diag([8e-3, 8e-3, 2e-2, 2e-2])
+
+    def value(z, P, ob):
+        M = disc_map(ob.ell, True)
+        m = M @ z - (ob.cx, ob.cy)
+        return float(m @ m - ob.rho ** 2 + trs_solve(2 * M.T @ M, 2 * M.T @ m, P, eta).value)
+
+    for _ in range(200):
+        th = rng.uniform(-3, 3)
+        z = np.array([rng.uniform(0.8, 2), rng.uniform(-1.5, 1.5), math.cos(th), math.sin(th)])
+        z[2:] *= rng.uniform(0.97, 1.03)                         # an estimate need not be on the circle
+        P = rand_spd4(rng)
+        u = np.array([rng.uniform(-0.5, 1.5), rng.uniform(-1, 1)])
+        sgn = 1.0 if u[0] >= 0 else -1.0
+        Qu = Q + abs(u[0]) * Q_v
+        A, b, infos = f.trcbf_rows(z, P, 1.0, 0.0, Q, Q_v)
+        h = 1e-6
+        for k, ob in enumerate(obs):
+            pred = (A[k][0] - sgn * infos[k].s_v) * u[0] + A[k][1] * u[1] - b[k] - 3.0 * infos[k].B
+            fd = (value(z + h * x_dot_any(z, u, 0.2, True), P + h * p_dot_any(z, P, u, Qu, 0.2, True), ob)
+                  - value(z - h * x_dot_any(z, u, 0.2, True), P - h * p_dot_any(z, P, u, Qu, 0.2, True), ob)) / (2 * h)
+            assert abs(fd - pred) <= 1e-6 * (1 + abs(fd)), (k, fd, pred)
+
+
+def test_disc_on_pose_state_is_the_single_disc():
+    """A disc at ell = 0 on the pose state gives the rows of the plain obstacle; a disc off P needs
+    the lifted state."""
+    rng = np.random.default_rng(41)
+    f0 = SafetyFilter([Obstacle(0.3, -0.2, 0.44)], 'trcbf', 0.2, 0.33, 2.0, ETA3, 0.0, 1.5, 0.38)
+    f1 = SafetyFilter([Obstacle(0.3, -0.2, 0.44, 0.0, 0.32)], 'trcbf', 0.2, 0.33, 2.0, ETA3, 0.0, 1.5, 0.38)
+    for _ in range(20):
+        x, P = np.array([rng.uniform(0.8, 2), rng.uniform(-1, 1), rng.uniform(-3, 3)]), rand_spd(rng)
+        a, b = f0.trcbf_rows(x, P, 1.0, 0.0, np.eye(3) * 1e-3), f1.trcbf_rows(x, P, 1.0, 0.0, np.eye(3) * 1e-3)
+        assert np.array_equal(a[0][0], b[0][0]) and a[1][0] == b[1][0]
+    for bad in (lambda: SafetyFilter([Obstacle(0, 0, 0.3, 0.1, 0.2)], 'trcbf', 0.2, 0.33, 1.0, ETA3, 0.0, 1.5, 0.38),
+                lambda: Config(disc_ell=[0.1], disc_r=[0.2]).validate(),
+                lambda: Config(lifted=True).validate(),                    # eta_dof must be 4
+                lambda: Config(**TWO_DISCS, method='ball').validate()):
+        try:
+            bad()
+        except ValueError:
+            continue
+        raise AssertionError('accepted')
+    Config(**TWO_DISCS).validate()
+
+
+def test_lifted_ekf_consistency_static():
+    """Static truth, Q = 0, lifted EKF: average 4-D NEES over the updates is about 4 (the radial
+    direction is measured with sigma_r, so its share is small but counted), |(c, s)| stays near 1."""
+    rng = np.random.default_rng(5)
+    nees, radius = [], []
+    for trial in range(200):
+        x = np.array([rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-3, 3)])
+        src = MeasurementSource(trial, 'aniso', 0.05, 0.05, 0.15, 0.03)
+        ekf = PoseEKF(0.2, np.zeros((4, 4)), lifted=True, sigma_r=0.01)
+        y = src.sample(x)
+        ekf.reset(y, src.cov(y[2]))
+        for _ in range(5):
+            ekf.predict(np.zeros(2), 0.1)
+            ekf.update(src.sample(x), src.cov(ekf.heading()))
+        e = lift(x) - ekf.xhat
+        nees.append(e @ np.linalg.solve(ekf.P, e))
+        radius.append(math.hypot(ekf.xhat[2], ekf.xhat[3]))
+    assert 2.5 < np.mean(nees) < 4.5, np.mean(nees)
+    assert max(abs(r - 1.0) for r in radius) < 0.01, max(radius)
+
+
+def test_closed_loop_two_discs():
+    """Two discs on the lifted state, car settings of the yaml, obstacles beside the path: safe for
+    both true discs and the car keeps going."""
+    if not os.path.isfile(TRACK):
+        print('  (skip: mlcs_mpc waypoints not found)')
+        return
+    try:
+        cfg = load_config(YAML, **TWO_DISCS)
+    except ImportError:
+        print('  (skip: PyYAML not installed)')
+        return
+    from trcbf_ros.core.sim import simulate, summarize
+    rows = simulate(cfg, load_path(TRACK), 0, 20.0, process_noise=False)
+    s = summarize(rows, 2 * len(cfg.obs_s))
     g = np.array([[r['gt_x'], r['gt_y']] for r in rows])
     assert not s['unsafe'], s
-    assert sum(r['feasible'] for r in rows) > len(rows) // 2, s       # the solver really runs
-    assert float(np.sum(np.hypot(*np.diff(g, axis=0).T))) > 1.0
-    print(f"  mrcbf solve p95 {s['solve_ms_p95']:.1f} ms (this machine)")
+    assert float(np.sum(np.hypot(*np.diff(g, axis=0).T))) > 10.0
+    assert np.mean([r['in_set'] for r in rows]) > 0.9
+
+
+
+# ── 시나리오 (12-02) ──────────────────────────────────────────────────
+CONFIG_DIR = os.path.join(PKG, 'config')
+WP_DIR = os.path.join(PKG, '..', 'mlcs_mpc', 'waypoints')
+
+
+def test_scenario_files_load():
+    """Every config/scenario_*.yaml goes through launch_params: legacy files on as parameter files, the others as
+    Config overrides that validate."""
+    import glob
+    import tempfile
+
+    from trcbf_ros.core.scenario import launch_params
+    files = sorted(glob.glob(os.path.join(CONFIG_DIR, 'scenario_*.yaml')))
+    assert files
+    with tempfile.TemporaryDirectory() as tmp:
+        for f in files:
+            pf, over, wp = launch_params(f, tmp, [WP_DIR])
+            if over:
+                assert not pf and os.path.isfile(wp), f
+                cfg = load_config(YAML, **over)
+                cfg.validate()
+                assert len(cfg.obs_s) == len(cfg.obs_d) == len(cfg.obs_r) > 0
+            else:
+                assert pf == [f]
+
+
+def test_scenario_side040_is_side1():
+    """The new-format side040 gives the car exactly the obstacles of the legacy side1 overlay on o_track."""
+    import tempfile
+
+    import yaml
+
+    from trcbf_ros.core.scenario import launch_params
+    with tempfile.TemporaryDirectory() as tmp:
+        _, over, wp = launch_params(os.path.join(CONFIG_DIR, 'scenario_side040.yaml'), tmp, [WP_DIR])
+    legacy = yaml.safe_load(open(os.path.join(CONFIG_DIR, 'scenario_side1.yaml')))['/**']['ros__parameters']
+    assert os.path.basename(wp) == 'o_track.csv'
+    for k in ('obs_s', 'obs_d', 'obs_r', 'obs_lateral'):
+        assert over[k] == legacy[k], k
+    path = load_path(wp)
+    a = load_config(YAML, **over).obstacles(path)
+    b = load_config(YAML, **{k: legacy[k] for k in ('obs_s', 'obs_d', 'obs_r', 'obs_lateral')}).obstacles(path)
+    assert a == b
+
+
+def test_scenario_generated_paths():
+    """oval / rect paths: closed, points ~SPACING apart, the lap length of the shape, turning radius >= R_MIN,
+    direction (signed area) as asked."""
+    from trcbf_ros.core.scenario import R_MIN, SPACING, build_path
+    specs = [({'kind': 'oval', 'straight': 2.0, 'radius': 0.9}, 2 * 2.0 + 2 * math.pi * 0.9),
+             ({'kind': 'rect', 'width': 3.0, 'height': 4.4, 'corner_radius': 1.0},
+              2 * (3.0 - 2.0) + 2 * (4.4 - 2.0) + 2 * math.pi * 1.0)]
+    for spec, length in specs:
+        for direction, sign in (('ccw', 1.0), ('cw', -1.0)):
+            xy, src = build_path(dict(spec, direction=direction, center=[0.3, -0.2], heading=0.4))
+            assert src == ''
+            seg = np.hypot(*np.diff(np.vstack([xy, xy[:1]]), axis=0).T)
+            assert abs(seg.sum() - length) < 0.01 * length, (spec, seg.sum(), length)
+            assert seg.max() < 1.6 * SPACING and seg.min() > 0.4 * SPACING, (spec, seg.min(), seg.max())
+            area = 0.5 * np.sum(xy[:, 0] * np.roll(xy[:, 1], -1) - np.roll(xy[:, 0], -1) * xy[:, 1])
+            assert np.sign(area) == sign
+            # radius of the circle through three consecutive points (straight parts give infinity)
+            p0, p1, p2 = xy, np.roll(xy, -1, axis=0), np.roll(xy, -2, axis=0)
+            a, b, c = (np.hypot(*(p1 - p0).T), np.hypot(*(p2 - p1).T), np.hypot(*(p2 - p0).T))
+            cross = np.abs((p1 - p0)[:, 0] * (p2 - p0)[:, 1] - (p1 - p0)[:, 1] * (p2 - p0)[:, 0])
+            radius = np.where(cross > 1e-12, a * b * c / np.maximum(2 * cross, 1e-300), np.inf)
+            assert radius.min() > 0.95 * R_MIN, (spec, radius.min())
+    for bad in ({'kind': 'oval', 'straight': 1.0, 'radius': 0.5},
+                {'kind': 'rect', 'width': 3.0, 'height': 3.0, 'corner_radius': 0.5},
+                {'kind': 'spiral'}):
+        try:
+            build_path(bad)
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+
+
+def test_rect_obstacle_cover():
+    """The discs of a rect obstacle cover the rectangle (sampled), also turned and with width > length."""
+    from trcbf_ros.core.scenario import rect_discs
+    rng = np.random.default_rng(53)
+    for (L, W, ang, n) in ((0.4, 0.2, 0.0, None), (0.6, 0.15, 0.7, None), (0.2, 0.5, -0.3, None), (0.4, 0.4, 0.2, 3)):
+        c = np.array([0.4, -0.2])
+        discs = rect_discs(c, ang, L, W, n)
+        u, v = np.array([math.cos(ang), math.sin(ang)]), np.array([-math.sin(ang), math.cos(ang)])
+        pts = c + rng.uniform(-L / 2, L / 2, (3000, 1)) * u + rng.uniform(-W / 2, W / 2, (3000, 1)) * v
+        inside = np.zeros(len(pts), bool)
+        for x, y, r in discs:
+            inside |= np.hypot(pts[:, 0] - x, pts[:, 1] - y) <= r + 1e-12
+        assert inside.all(), (L, W, ang)
+
+
+def test_scenario_start_and_unsupported():
+    """start s re-indexes the path (obstacle s from the start point); moving and ellipse obstacles and bad names
+    raise."""
+    from trcbf_ros.core.scenario import build
+    base = {'name': 'demo', 'path': {'kind': 'oval', 'straight': 2.0, 'radius': 1.0},
+            'obstacles': [{'shape': 'circle', 'size': {'r': 0.1}, 'at': {'s': 1.0, 'd': 0.3}}]}
+    a = build(base)
+    b = build(dict(base, start={'s': 2.0}))
+    assert np.hypot(*(b.path_xy[0] - a.path_xy[40])) < 1e-9      # 2.0 m = 40 points of 0.05 m
+    assert np.allclose(b.discs[0][:2], ClosedPathOf(b.path_xy).to_xy(1.0, 0.3))
+    for ob, exc in (({'shape': 'circle', 'size': {'r': 0.1}, 'at': {'s': 1.0}, 'motion': {'kind': 'constant'}},
+                     NotImplementedError),
+                    ({'shape': 'ellipse', 'size': {'a': 0.2, 'b': 0.1}, 'at': {'s': 1.0}}, NotImplementedError),
+                    ({'shape': 'triangle', 'size': {}, 'at': {'s': 1.0}}, ValueError)):
+        try:
+            build(dict(base, obstacles=[ob]))
+        except exc:
+            continue
+        raise AssertionError(ob)
+    try:
+        build(dict(base, name='Side 1'))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('bad name accepted')
+
+
+def ClosedPathOf(xy):  # noqa: N802
+    from trcbf_ros.core.frenet import ClosedPath
+    return ClosedPath(xy)
 
 
 if __name__ == '__main__':

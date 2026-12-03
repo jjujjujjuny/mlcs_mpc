@@ -1,0 +1,13 @@
+# 시나리오 side030 (12-02): o_track 첫 직선 가운데, 경로 왼쪽 0.3 m 에 원 장애물 하나.
+#   ./drive.sh trcbf scenario:=side030 ...     형식과 필드: trcbf_ros/core/scenario.py
+#   d > 0 = 주행 방향 왼쪽. o_track 은 mocap 좌표에서 반시계 방향이라 왼쪽 = 루프 안쪽.
+name: side030
+description: o_track, circle r 0.12 at s 3.05, d +0.3
+path: {kind: file, file: o_track.csv}
+start: {s: 0.0}
+obstacles:
+  - {shape: circle, size: {r: 0.12}, at: {s: 3.05, d: 0.3}}
+end: {laps: 1, time_limit: 60}
+notes: >
+  s 3.05 is the middle of the first straight (s 1.85-4.25). r_obs 0.12 + r_car 0.32 = 0.44, so the path runs
+  14 cm inside the safety circle and the filter has to steer around it.

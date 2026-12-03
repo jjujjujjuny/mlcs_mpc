@@ -230,7 +230,8 @@ class TrcbfNode(Node):
         c = self.cfg
         self.get_logger().info(
             f'trcbf_node 시작 — method={c.method} margin={c.margin} noise={c.noise} '
-            f'seed={c.seed} k_alpha={c.k_alpha} gamma={c.gamma} w_omega={c.w_omega} '
+            f'seed={c.seed} k_alpha={c.k_alpha} alpha={c.alpha_form}'
+            f'{"" if c.alpha_form == "linear" else " (a=" + format(c.alpha_a, "g") + ")"} gamma={c.gamma} w_omega={c.w_omega} '
             f'v_ref={c.v_ref} 후진={"켬 (최대 " + format(c.v_rev(), "g") + " m/s)" if c.reverse else "끔"}, '
             f'장애물 {len(c.obs_s)}개 (obs_lateral={c.obs_lateral}), '
             f'{c.control_rate:.0f} Hz 제어 / {c.meas_rate:.0f} Hz 측정, '
@@ -392,6 +393,7 @@ class TrcbfNode(Node):
                 'waypoints': self.path_file, 'bench': self.bench, 'eta_gamma': self.ctrl.eta,
                 'c_max': self.ctrl.margin.c_max, 'delta_max_actual': self.ctrl.delta_max,
                 'obstacles_xy_rho': [[ob.cx, ob.cy, ob.rho] for ob in self.ctrl.obstacles],
+                'obstacles_ell_rdisc': [[ob.ell, ob.r_disc] for ob in self.ctrl.obstacles],
                 'state_ref': self.state_ref,
                 'git': self.git, 'started': stamp, 'started_stamp': now}
         self.log = RunLog(os.path.join(self.log_dir, name + '.csv'), meta)
@@ -435,8 +437,8 @@ class TrcbfNode(Node):
             if self.running and self.last is not None:
                 r = self.last.row
                 s.update({k: round(float(r[k]), 4) for k in ('t', 'c', 'u_v', 'nees')})
-                s['B_min'] = round(min(float(r[f'B{j}']) for j in range(len(self.cfg.obs_s))), 4) \
-                    if self.cfg.obs_s else None
+                s['B_min'] = round(min(float(r[f'B{j}']) for j in range(len(self.ctrl.obstacles))), 4) \
+                    if self.ctrl.obstacles else None      # one row per obstacle and car disc
                 s['infeasible'] = self.n_infeasible
             self.status_pub.publish(String(data=json.dumps(s, ensure_ascii=False)))
         except Exception as exc:  # noqa: BLE001
@@ -473,9 +475,9 @@ class TrcbfNode(Node):
                     for a in np.linspace(0.0, 2.0 * math.pi, ELLIPSE_POINTS + 1)]
 
         for j, ob in enumerate(self.ctrl.obstacles):
-            body = mk(10 + j, Marker.CYLINDER, (0.5, 0.5, 0.5, 0.8), 2.0 * (ob.rho - self.cfg.r_car))
+            body = mk(1000 + j, Marker.CYLINDER, (0.5, 0.5, 0.5, 0.8), 2.0 * (ob.rho - (ob.r_disc if math.isfinite(ob.r_disc) else self.cfg.r_car)))
             body.pose.position.x, body.pose.position.y, body.scale.z = ob.cx, ob.cy, 0.2
-            ring = mk(20 + j, Marker.LINE_STRIP, (0.9, 0.2, 0.2, 0.9), 0.01)
+            ring = mk(2000 + j, Marker.LINE_STRIP, (0.9, 0.2, 0.2, 0.9), 0.01)
             ring.points = circle(ob.cx, ob.cy, ob.rho)
             arr.markers += [body, ring]
         if self.running and self.last is not None:
@@ -488,8 +490,10 @@ class TrcbfNode(Node):
                           for w in (L @ np.array([math.cos(a), math.sin(a)])
                                     for a in np.linspace(0.0, 2.0 * math.pi, ELLIPSE_POINTS + 1))]
             ws = mk(2, Marker.SPHERE_LIST, (1.0, 0.6, 0.0, 1.0), 0.05)
-            ws.points = [Point(x=float(i.x_star[0]), y=float(i.x_star[1]), z=0.05)
-                         for i in self.last.infos if np.isfinite(i.x_star[0])]
+            # worst-case centre of each car disc: P* + ell (c*, s*) on the lifted state, P* otherwise
+            ws.points = [Point(x=float(i.x_star[0] + (ob.ell * i.x_star[2] if len(i.x_star) == 4 else 0.0)),
+                               y=float(i.x_star[1] + (ob.ell * i.x_star[3] if len(i.x_star) == 4 else 0.0)), z=0.05)
+                         for ob, i in zip(self.ctrl.obstacles, self.last.infos) if np.isfinite(i.x_star[0])]
             arr.markers += [ell, ws]
         self.marker_pub.publish(arr)
 

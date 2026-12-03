@@ -9,8 +9,16 @@ TRCBF row for the certificate on (xhat, c P) (Theorem 1 with Corollary 2's margi
     x* = xhat + e*,  grad = nabla h(x*) = (2(p* - c_j), 0),  P_c = c P,  w = P_c^{-1} e*
     P_c_dot = c_dot P + c (Q + sum_i u_i (D_i P + P D_i^T))
     a_i = grad^T g_i(xhat) - lam* w^T [c (D_i P + P D_i^T)] w
-    b   = lam* w^T [c_dot P + c Q] w - k_alpha B,      row:  a^T u >= b
-    (a^T u - b - k_alpha B is the derivative of B(xhat, c P) along the observer; test_core checks it.)
+    b   = lam* w^T [c_dot P + c Q] w - alpha(B),       row:  a^T u >= b
+    (a^T u - b - alpha(B) is the derivative of B(xhat, c P) along the observer; test_core checks it.)
+
+alpha(B) (alpha_form; every form has slope k_alpha at B = 0 and is k_alpha B for B < 0):
+    'linear'  k_alpha B
+    'sat'     k_alpha B / (1 + k_alpha B / a)            = a B / (b + B), b = a / k_alpha; -> a far away
+    'sqrt'    k_alpha B / sqrt(1 + k_alpha^2 B / a^2)    -> a sqrt(B) far away: d sqrt(B)/dt >= -a/2,
+                                                           an approach-speed limit a/2 [m/s] far away
+with a = alpha_a. All three are extended class-K, so Theorem 1 holds unchanged (B enters the row as
+a number).
 
 Speed-dependent process noise (optional): Q(v) = Q + |v| Q_v (error grows with the distance driven).
 On each cone |v| is linear in u (v on the forward cone, -v on the reverse cone), so Q(v) keeps the
@@ -20,14 +28,19 @@ linear row per cone: with s_v = lam* c w^T Q_v w >= 0 (ObstacleInfo.s_v),
 
 Methods:
   'none'     only the input set (u_des clipped to U)
-  'nominal'  CBF at the estimate: a = R_d(thetahat)^T 2(phat - c_j), b = -k_alpha h_j(xhat)
+  'nominal'  CBF at the estimate: a = R_d(thetahat)^T 2(phat - c_j), b = -alpha(h_j(xhat))
   'trcbf'    the row above (margin on or off is decided by the caller through c, c_dot)
   'ball'     TRCBF-ball baseline: the TRCBF row with P replaced by the ball lam_1 I, lam_1 the largest
              eigenvalue of the position block P_pp (a heading variance [rad^2] never becomes a
              radius [m^2]). The row is dB/dt of the ball value with d lam_1/dt = v_1^T P_dot v_1
              (v_1 the top eigenvector of P_pp, zero heading component). No margin (c = 1).
-  'mrcbf'    MR-CBF baseline: one second-order cone per obstacle (core/mrcbf.py, needs cvxpy and
-             Clarabel). No margin.
+  'mrcbf'    MR-CBF baseline: one second-order cone per obstacle (core/mrcbf.py). eps from the same confidence
+             ellipsoid (the ball around it). No margin. Linear alpha, pose state, disc at the control point.
+  'cccbf'    CC-CBF baseline: one second-order cone per obstacle row, the first-order Gaussian chance constraint
+             Pr(CBF condition) >= gamma (core/cccbf.py), z_gamma = Phi^{-1}(gamma) of the same gamma. No margin.
+             Linear alpha.
+  The SOCP baselines share the input set (cones, steering window, speed deadband with the stop candidate) and the
+  cost with the QP methods; they are solved with cvxpy and Clarabel (core/socp.py, pip install cvxpy clarabel).
 
 Cost: (v - v_des)^2 + w_omega (omega - omega_des)^2 (steering cost weight w_omega; 1 = plain
 projection). The QP methods solve it exactly with qp.project after scaling the omega axis by
@@ -53,6 +66,14 @@ reverse, stop). The stop costs at most v_des^2 + w omega_des^2 and the reverse c
 xhat does not move and B changes only through P.
 v_dead = 0 is the input set above.
 
+Discs and the lifted state (2026-12-02): every entry of `obstacles` is one barrier row, a disc of the
+car at distance ell along the body axis from P against one obstacle, rho = r_j + r_disc. Its centre is
+M x with M = [I_2  0] (pose state, ell = 0 only) or M = [I_2  ell I_2] (lifted state
+z = (p, cos theta, sin theta), model.py), so h = ||M x - c_j||^2 - rho^2 is quadratic in the state with
+H = 2 M^T M, q = 2 M^T (M xhat - c_j), grad = 2 M^T (M x* - c_j); the rows above are unchanged. For
+ell = 0 on the pose state these are exactly the numbers of the single disc. ball and mrcbf are written
+for the pose state only.
+
 Logged per obstacle: ObstacleInfo.B is the value the filter enforced -- B(xhat, c P) for trcbf,
 the ball value for ball, h_j(xhat) for nominal, nan for none and mrcbf. robust_values() gives
 B(xhat, P) for every method.
@@ -65,12 +86,14 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from trcbf_ros.core import qp
-from trcbf_ros.core.model import d_matrices, g_matrix
+from trcbf_ros.core.model import N_LIFT, N_STATE, d_matrices, disc_map, g_matrix, model_fns
 from trcbf_ros.core.trs import TRSWorkspace
 
 H_OBS = np.diag([2.0, 2.0, 0.0])
-CASE_CODE = {'interior': 0, 'regular': 1, 'hard': 2, 'hard_multi': 3, 'nominal': -1, 'mrcbf': -2}
-METHODS = ('none', 'nominal', 'trcbf', 'ball', 'mrcbf')
+CASE_CODE = {'interior': 0, 'regular': 1, 'hard': 2, 'hard_multi': 3, 'nominal': -1, 'mrcbf': -2, 'cccbf': -3}
+METHODS = ('none', 'nominal', 'trcbf', 'ball', 'mrcbf', 'cccbf')
+SOCP_METHODS = ('mrcbf', 'cccbf')
+ALPHA_FORMS = ('linear', 'sat', 'sqrt')
 N_INPUT_ROWS = 4
 CONE_FORWARD, CONE_REVERSE, CONE_NONE, CONE_STOP = 1, -1, 0, 2
 
@@ -79,7 +102,9 @@ CONE_FORWARD, CONE_REVERSE, CONE_NONE, CONE_STOP = 1, -1, 0, 2
 class Obstacle:
     cx: float
     cy: float
-    rho: float  # r_j + r_car
+    rho: float              # r_j + r_car (r_j + r_disc for a disc off the control point)
+    ell: float = 0.0        # disc centre at P + ell (cos theta, sin theta) [m] (lifted state if != 0)
+    r_disc: float = math.nan  # radius of the car's disc (r_car for the single disc), for logging/markers
 
 
 @dataclass
@@ -104,9 +129,18 @@ class FilterResult:
 class SafetyFilter:
 
     def __init__(self, obstacles, method, d, L, k_alpha, eta, v_min, v_max, delta_max,
-                 w_omega=1.0, reverse=False, v_rev=0.0, v_dead=0.0):
+                 w_omega=1.0, reverse=False, v_rev=0.0, v_dead=0.0, alpha_form='linear', alpha_a=0.0,
+                 lifted=False, gamma=None):
         if method not in METHODS:
             raise ValueError(f'method must be one of {METHODS}, got {method!r}')
+        if alpha_form not in ALPHA_FORMS:
+            raise ValueError(f'alpha_form must be one of {ALPHA_FORMS}, got {alpha_form!r}')
+        if alpha_form != 'linear' and not (math.isfinite(alpha_a) and alpha_a > 0.0):
+            raise ValueError(f'alpha_form {alpha_form!r} needs alpha_a > 0, got {alpha_a}')
+        if alpha_form != 'linear' and method in SOCP_METHODS:
+            raise ValueError(f'{method} is implemented for the linear alpha only')
+        if method == 'cccbf' and not (gamma is not None and 0.0 < gamma < 1.0):
+            raise ValueError(f'cccbf needs the confidence level gamma in (0, 1), got {gamma}')
         if v_min < 0.0:
             raise ValueError('v_min must be >= 0 (reverse driving is the reverse cone)')
         if not (math.isfinite(w_omega) and w_omega > 0.0):
@@ -115,24 +149,47 @@ class SafetyFilter:
             raise ValueError(f'v_rev must be >= 0, got {v_rev}')
         if not (math.isfinite(v_dead) and 0.0 <= v_dead < v_max):
             raise ValueError(f'need 0 <= v_dead < v_max, got {v_dead}')
-        if v_dead > 0.0 and method == 'mrcbf':
-            raise ValueError('the speed deadband is implemented for the QP methods only')
+        if lifted and method in ('ball', 'mrcbf'):
+            raise ValueError(f'{method} is written for the pose state, not the lifted state')
         self.obstacles = list(obstacles)
+        self.lifted = bool(lifted)
+        self.n = N_LIFT if self.lifted else N_STATE
+        self._maps()                         # a disc off P on the pose state raises here
+        self._g, self._D = model_fns(self.lifted)
         self.method = method
         self.d, self.L = float(d), float(L)
         self.k_alpha, self.eta = float(k_alpha), float(eta)
+        self.alpha_form, self.alpha_a = alpha_form, float(alpha_a)
         self.v_min, self.v_max = float(v_min), float(v_max)
         self.delta_max = float(delta_max)
         self.w_omega, self.reverse, self.v_rev = float(w_omega), bool(reverse), float(v_rev)
         self.v_dead = float(v_dead)
         # the reverse cone is empty when its speed limit is inside the deadband
         self.cones = (True, False) if self.reverse and self.v_rev >= self.v_dead else (True,)
-        self._mr = None
-        if method == 'mrcbf' and self.obstacles:
-            from trcbf_ros.core.mrcbf import MRCBF
-            self._mr = MRCBF(len(self.obstacles), self.w_omega)
+        self.z = None
+        if method == 'cccbf':
+            from trcbf_ros.core.margin import norm_ppf
+            self.z = norm_ppf(float(gamma))
+        if method == 'mrcbf' and any(float(ob.ell) != 0.0 for ob in self.obstacles):
+            raise ValueError('mrcbf is written for the disc at the control point (ell = 0)')
+        self._soc = None
+        if method in SOCP_METHODS and self.obstacles:
+            from trcbf_ros.core.cccbf import soc_dim
+            from trcbf_ros.core.mrcbf import SOC_DIM
+            from trcbf_ros.core.socp import SOCFilter
+            self._soc = SOCFilter(len(self.obstacles), SOC_DIM if method == 'mrcbf' else soc_dim(self.lifted),
+                                  self.w_omega)
 
     # ------------------------------------------------------------------
+    def alpha(self, B):
+        """alpha(B) of the module docstring (extended class-K, slope k_alpha at 0)."""
+        kB = self.k_alpha * float(B)
+        if self.alpha_form == 'linear' or kB <= 0.0:
+            return kB
+        if self.alpha_form == 'sat':
+            return kB / (1.0 + kB / self.alpha_a)
+        return kB / math.sqrt(1.0 + kB * self.k_alpha / self.alpha_a ** 2)
+
     def input_rows(self, lo=None, hi=None, forward=True):
         """Rows A u >= b of the forward (or reverse) cone for the steering window [lo, hi]
         (default: the steering limit)."""
@@ -152,50 +209,64 @@ class SafetyFilter:
             b = [self.v_dead, -self.v_rev, 0.0, 0.0]
         return A, b
 
+    def _maps(self):
+        """M of every barrier row (filter.obstacles may be replaced after construction)."""
+        return [disc_map(float(ob.ell), self.lifted) for ob in self.obstacles]
+
+    def _workspaces(self, P, maps):
+        """One TRS workspace per disc offset (H = 2 M^T M depends on ell only)."""
+        ws = {}
+        for ob, M in zip(self.obstacles, maps, strict=True):
+            if float(ob.ell) not in ws:
+                ws[float(ob.ell)] = TRSWorkspace(2.0 * M.T @ M, P)
+        return ws
+
     def nominal_rows(self, xhat):
-        G = g_matrix(xhat[2], self.d)
+        G = self._g(xhat, self.d)
         A, b, infos = [], [], []
-        for ob in self.obstacles:
-            dp = xhat[:2] - (ob.cx, ob.cy)
-            h = float(dp @ dp - ob.rho ** 2)
-            A.append(2.0 * dp @ G[:2, :])
-            b.append(-self.k_alpha * h)
+        for ob, M in zip(self.obstacles, self._maps(), strict=True):
+            m = M @ xhat - (ob.cx, ob.cy)
+            h = float(m @ m - ob.rho ** 2)
+            A.append(2.0 * m @ (M @ G))
+            b.append(-self.alpha(h))
             infos.append(ObstacleInfo(B=h, case=CASE_CODE['nominal'], x_star=xhat.copy()))
         return A, b, infos
 
     def robust_values(self, xhat, P):
         """B_j(xhat, P) = min over E_gamma(P) of h_j, for logging (paper eq:B)."""
-        ws = TRSWorkspace(H_OBS, P)
+        maps = self._maps()
+        ws = self._workspaces(P, maps)
         out = []
-        for ob in self.obstacles:
-            dp = xhat[:2] - (ob.cx, ob.cy)
-            q = np.array([2.0 * dp[0], 2.0 * dp[1], 0.0])
-            out.append(float(dp @ dp - ob.rho ** 2) + ws.solve(q, self.eta).value)
+        for ob, M in zip(self.obstacles, maps, strict=True):
+            m = M @ xhat - (ob.cx, ob.cy)
+            q = 2.0 * M.T @ m
+            out.append(float(m @ m - ob.rho ** 2) + ws[float(ob.ell)].solve(q, self.eta).value)
         return out
 
     def trcbf_rows(self, xhat, P, c, c_dot, Q, Q_v=None):
         """TRCBF rows for v >= 0 with Q(v) = Q + |v| Q_v folded in by project() through
         ObstacleInfo.s_v (module docstring). Q_v None: constant Q."""
         Pc = c * P
-        ws = TRSWorkspace(H_OBS, Pc)
-        G = g_matrix(xhat[2], self.d)
-        D = d_matrices(xhat[2], self.d)
+        maps = self._maps()
+        ws = self._workspaces(Pc, maps)
+        G = self._g(xhat, self.d)
+        D = self._D(xhat, self.d)
         Pdot_u = [c * (Di @ P + P @ Di.T) for Di in D]
         Pdot_0 = c_dot * P + c * Q
         A, b, infos = [], [], []
-        for ob in self.obstacles:
-            dp = xhat[:2] - (ob.cx, ob.cy)
-            h0 = float(dp @ dp - ob.rho ** 2)
-            q = np.array([2.0 * dp[0], 2.0 * dp[1], 0.0])
-            res = ws.solve(q, self.eta)
+        for ob, M in zip(self.obstacles, maps, strict=True):
+            m = M @ xhat - (ob.cx, ob.cy)
+            h0 = float(m @ m - ob.rho ** 2)
+            q = 2.0 * M.T @ m
+            res = ws[float(ob.ell)].solve(q, self.eta)
             B = h0 + res.value
             e = res.e
             x_star = xhat + e
-            grad = np.array([2.0 * (x_star[0] - ob.cx), 2.0 * (x_star[1] - ob.cy), 0.0])
+            grad = 2.0 * M.T @ (M @ x_star - (ob.cx, ob.cy))
             w = np.linalg.solve(Pc, e)
             a = np.array([grad @ G[:, i] - res.lam * (w @ Pdot_u[i] @ w) for i in range(2)])
             A.append(a)
-            b.append(res.lam * (w @ Pdot_0 @ w) - self.k_alpha * B)
+            b.append(res.lam * (w @ Pdot_0 @ w) - self.alpha(B))
             s_v = 0.0 if Q_v is None else float(res.lam * c * (w @ Q_v @ w))
             infos.append(ObstacleInfo(B=B, lam=res.lam, case=CASE_CODE.get(res.case, 9),
                                       x_star=x_star, s_v=s_v))
@@ -222,7 +293,7 @@ class SafetyFilter:
             grad = np.array([2.0 * (x_star[0] - ob.cx), 2.0 * (x_star[1] - ob.cy), 0.0])
             k = res.lam * float(res.e @ res.e) / lam1 ** 2
             A.append(np.array([grad @ G[:, i] - k * ldot_u[i] for i in range(2)]))
-            b.append(k * ldot_0 - self.k_alpha * B)
+            b.append(k * ldot_0 - self.alpha(B))
             infos.append(ObstacleInfo(B=B, lam=res.lam, case=CASE_CODE.get(res.case, 9),
                                       x_star=x_star, s_v=k * ldot_v))
         return A, b, infos
@@ -265,26 +336,48 @@ class SafetyFilter:
                 best = (np.zeros(2), True, active, CONE_STOP)
         return best
 
+    def soc_rows(self, xhat, P):
+        """Second-order cone rows of the SOCP baselines (core/socp.py)."""
+        if self.method == 'mrcbf':
+            from trcbf_ros.core.mrcbf import mr_rows
+            return mr_rows(self.obstacles, xhat, P, self.eta, self.k_alpha, self.d)
+        from trcbf_ros.core.cccbf import cc_rows
+        return cc_rows(self.obstacles, xhat, P, self.z, self.k_alpha, self.d, self.lifted)
+
+    def _solve_socp(self, u_des, xhat, P, lo, hi, t0):
+        """mrcbf / cccbf on the same input set as the QP methods: each cone (with the deadband's lower speed bound
+        from input_rows), then the stop u = 0 as a third candidate when v_dead > 0 (feasible iff every row holds at
+        u = 0); the cheapest feasible candidate is kept (ties: forward, reverse, stop)."""
+        from trcbf_ros.core.socp import CHECK_TOL, soc_slack, stop_feasible
+        rows = self.soc_rows(xhat, P)
+        cones = [self.input_rows(lo, hi, fwd) for fwd in self.cones]
+        u, feasible, k = self._soc.solve(u_des, rows, cones)
+        cone = (CONE_FORWARD if self.cones[k] else CONE_REVERSE) if feasible else CONE_NONE
+        if self.v_dead > 0.0 and stop_feasible(rows):
+            u_des = np.asarray(u_des, dtype=float)
+            stop_cost = u_des[0] ** 2 + self.w_omega * u_des[1] ** 2
+            cost = (u[0] - u_des[0]) ** 2 + self.w_omega * (u[1] - u_des[1]) ** 2 if feasible else math.inf
+            if stop_cost < cost:
+                u, feasible, cone = np.zeros(2), True, CONE_STOP
+        infos = [ObstacleInfo(case=CASE_CODE[self.method]) for _ in self.obstacles]  # no x*
+        # per row: a far obstacle (large f) must not loosen the test for the near ones
+        row_tol = 1e3 * CHECK_TOL * np.maximum(1.0, np.abs([r[3] for r in rows]))
+        n_active = int(np.sum(np.abs(soc_slack(rows, u)) <= row_tol)) if feasible else 0
+        return FilterResult(u=u, feasible=feasible, obstacles=infos, n_active=n_active,
+                            solve_time=time.perf_counter() - t0, cone=cone)
+
     def solve(self, u_des, xhat, P, c=1.0, c_dot=0.0, Q=None, lo=None, hi=None, Q_v=None):
         t0 = time.perf_counter()
-        Q = np.zeros((3, 3)) if Q is None else Q
-        if self._mr is not None:
-            from trcbf_ros.core.mrcbf import CHECK_TOL, mr_rows, soc_slack
-            rows = mr_rows(self.obstacles, xhat, P, self.eta, self.k_alpha, self.d)
-            cones = [self.input_rows(lo, hi, fwd) for fwd in self.cones]
-            u, feasible, k = self._mr.solve(u_des, rows, cones)
-            infos = [ObstacleInfo(case=CASE_CODE['mrcbf']) for _ in self.obstacles]  # no x*
-            n_active = int(np.sum(np.abs(soc_slack(rows, u)) <= 1e3 * CHECK_TOL)) if feasible else 0
-            cone = (CONE_FORWARD if self.cones[k] else CONE_REVERSE) if feasible else CONE_NONE
-            return FilterResult(u=u, feasible=feasible, obstacles=infos, n_active=n_active,
-                                solve_time=time.perf_counter() - t0, cone=cone)
+        Q = np.zeros((self.n, self.n)) if Q is None else Q
+        if self._soc is not None:
+            return self._solve_socp(u_des, xhat, P, lo, hi, t0)
         if self.method == 'nominal':
             Ab, bb, infos = self.nominal_rows(xhat)
         elif self.method == 'trcbf':
             Ab, bb, infos = self.trcbf_rows(xhat, P, c, c_dot, Q, Q_v)
         elif self.method == 'ball':
             Ab, bb, infos = self.ball_rows(xhat, P, Q, Q_v)
-        else:                                # none, or mrcbf without obstacles
+        else:                                # none, or a SOCP baseline without obstacles
             Ab, bb, infos = [], [], [ObstacleInfo() for _ in self.obstacles]
         u, feasible, active, cone = self.project(u_des, Ab, bb, lo, hi,
                                                  [i.s_v for i in infos] if bb else None)
