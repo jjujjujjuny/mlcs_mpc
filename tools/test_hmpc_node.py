@@ -133,7 +133,8 @@ class Harness:
     def __init__(self, car, *params, env=None):
         self.car = car
         Harness.live.append(self)
-        args = [EXE, '--ros-args', '--params-file', CFG, '-p', f'repo_root:={ROOT}']
+        args = [EXE, '--ros-args', '--params-file', CFG, '-p', f'repo_root:={ROOT}',
+                '-p', 'worker_log:=/tmp/mlcs_hmpc_test_worker.log']   # 12-03: 실주행 워커 로그 (링크) 에 섞이지 않게
         for p in params:
             args += ['-p', p]
         e = dict(os.environ, **(env or {}))

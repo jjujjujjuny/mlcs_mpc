@@ -321,6 +321,7 @@ start_data_logger () {
     #   MLCS_SPEED 로 이미 세 번 겪은 함정이다 — 인자 자체를 빼야 한다.
     local DL_ARGS=(-p output_dir:="$DATA_DIR")
     [ -n "$tag" ] && DL_ARGS+=(-p tag:="$tag")
+    [ -n "${RUN_STAMP:-}" ] && DL_ARGS+=(-p stamp:="$RUN_STAMP")    # hmpc: 워커 로그와 같은 시각
     ros2 run mlcs_mpc data_logger --ros-args "${DL_ARGS[@]}" \
         >/tmp/mlcs_datalog.log 2>&1 &
     PIDS="$PIDS $!"
@@ -1270,6 +1271,25 @@ hmpc)
         log "속도 상한: ${GRN}${MLCS_HMPC_VMAX} m/s${RST} (MLCS_HMPC_VMAX)"
         HM_ARGS+=(v_max:="$MLCS_HMPC_VMAX")
     fi
+    # ★ 12-03 워커 로그를 run 마다 따로: ~/mlcs_data/logs/<시각>_<태그>_worker.log (drive_<시각>_<태그>.csv 와 짝).
+    #   /tmp/mlcs_hmpc_worker.log 는 이 파일을 가리키는 링크 (hmpc_node 가 이 경로를 append 로 연다, 제어판 로그 탭 tail -F).
+    #   첫 줄에 모델 (HyperPM <npz> / 상수). 워커는 줄마다 시각을 붙인다 (ocp_worker._Stamped).
+    RUN_STAMP="$(date +%Y%m%d_%H%M%S)"
+    _wtag=""; [ "$LOGDATA" = 1 ] && _wtag="${1:-hmpc}"
+    _wdir="${MLCS_DATA:-$HOME/mlcs_data}/logs"; mkdir -p "$_wdir"
+    WORKER_LOG="$_wdir/${RUN_STAMP}${_wtag:+_$_wtag}_worker.log"
+    _hm=""
+    [ -n "${MLCS_HMPC_PARAMS:-}" ] && [ -r "$MLCS_HMPC_PARAMS" ] \
+        && _hm="$(sed -n "s/^[[:space:]]*hyper_model:[[:space:]]*//p" "$MLCS_HMPC_PARAMS" | head -1 | tr -d "\"'")"
+    {
+        echo "# 워커 로그 — 시작 $(date '+%Y-%m-%d %H:%M:%S')  태그 ${_wtag:-없음}  drive CSV ${_wtag:+drive_${RUN_STAMP}_$_wtag.csv}${_wtag:-없음 (기록 태그 비어 있음)}"
+        if [ -n "$_hm" ]; then echo "# 모델 HyperPM $_hm"; else echo "# 모델 상수 (hmpc.yaml)"; fi
+        _vm="${MLCS_HMPC_VMAX:-}"
+        [ -z "$_vm" ] && [ -r "${MLCS_HMPC_PARAMS:-}" ] && _vm="$(sed -n 's/^[[:space:]]*v_max:[[:space:]]*\([0-9.]*\).*/\1/p' "$MLCS_HMPC_PARAMS" | head -1)"
+        echo "# v_max ${_vm:-?}  트랙 $([ -n "${HT:-}" ] && basename "$(dirname "$HT")" || echo '? (hmpc.yaml 기본)')"
+    } > "$WORKER_LOG"
+    ln -sfn "$WORKER_LOG" /tmp/mlcs_hmpc_worker.log
+    log "워커 로그: $WORKER_LOG"
     # hmpc_node·브릿지는 코어 4, 솔버 워커는 스스로 코어 5 (config/hmpc.yaml solver_core)
     taskset -c 4 ros2 launch mlcs_mpc hmpc.launch.py "${HM_ARGS[@]}" >"$(run_log hmpc)" 2>&1 &
     PIDS="$PIDS $!"

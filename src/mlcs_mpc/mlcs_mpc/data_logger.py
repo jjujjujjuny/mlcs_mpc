@@ -103,6 +103,7 @@ class DataLogger(Node):
 
         self.declare_parameter('output_dir', '~/mlcs_data')
         self.declare_parameter('tag', '')          # 파일명에 붙일 메모
+        self.declare_parameter('stamp', '')        # 파일명 시각 (비우면 지금). 12-03: drive.sh 가 워커 로그와 같은 값을 준다
         self.declare_parameter('state_topic', '/mpc/state')
         # ★ /drive 가 아니다. 실제 체인:
         #
@@ -127,7 +128,7 @@ class DataLogger(Node):
         out_dir = os.path.expanduser(self.get_parameter('output_dir').value)
         os.makedirs(out_dir, exist_ok=True)
         tag = self.get_parameter('tag').value
-        stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        stamp = str(self.get_parameter('stamp').value or '') or datetime.now().strftime('%Y%m%d_%H%M%S')
         name = f'drive_{stamp}' + (f'_{tag}' if tag else '') + '.csv'
         self.path = os.path.join(out_dir, name)
 
