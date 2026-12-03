@@ -94,7 +94,8 @@ lists)
     echo "tracks=$(cd "$ROOT/lab_map/data/tracks" 2>/dev/null && ls -td -- */ | tr -d / | paste -sd,)"
     echo "trcbf_scenarios=$(cd "$ROOT/src/trcbf_ros/config" 2>/dev/null && ls scenario_*.yaml | sed 's/^scenario_//; s/\.yaml$//' | paste -sd,)"
     # mrcbf·cccbf 용 (파이썬을 띄우지 않고 설치 폴더만 본다)
-    if ls -d "$HOME"/.local/lib/python3*/site-packages/cvxpy /usr/lib/python3/dist-packages/cvxpy /usr/local/lib/python3*/dist-packages/cvxpy >/dev/null 2>&1; then echo cvxpy=1; else echo cvxpy=0; fi
+    #   ★ 12-03: ls -d 는 경로 하나라도 없으면 실패라 '없음' 으로 잘못 나왔다 → 하나라도 있으면 1
+    c=0; for d in "$HOME"/.local/lib/python3*/site-packages/cvxpy /usr/lib/python3/dist-packages/cvxpy /usr/local/lib/python3*/dist-packages/cvxpy; do [ -d "$d" ] && c=1; done; echo "cvxpy=$c"
     ;;
 usage)
     light
