@@ -404,6 +404,7 @@ class Panel(QtWidgets.QWidget):
         self.st_t = 0.0              # 그때 시각 (SSH 살아 있음 판단)
         self.ssh_fail = 0
         self.maps, self.tracks = [], []
+        self.hyper_models = []          # 젯슨 src/mlcs_mpc/config/hyper/*.npz (lists)
         self.yaml_loaded = False
         self.ssh = Ssh(host, self)
         self.ros = RosLink()
@@ -523,10 +524,11 @@ class Panel(QtWidgets.QWidget):
         box = QtWidgets.QGroupBox('TRCBF / pure pursuit (젯슨, trcbf.yaml 의 웨이포인트)')
         g = QtWidgets.QGridLayout(box)
         self.tc_method = nofocus(QtWidgets.QComboBox())
-        self.tc_method.addItems(['trcbf', 'mrcbf', 'cccbf', 'ball', 'nominal', 'none'])
-        self.tc_method.setToolTip('trcbf = 논문 방법 (TRS)\nmrcbf = MR-CBF (SOCP)\ncccbf = CC-CBF (chance constraint, SOCP)\n'
+        self.tc_method.addItems(['trcbf', 'mrcbf', 'cccbf', 'cccbf_eta', 'ball', 'nominal', 'none'])
+        self.tc_method.setToolTip('trcbf = 논문 방법 (TRS)\nmrcbf = MR-CBF (SOCP)\ncccbf = CC-CBF (chance constraint, SOCP, 여유 z = 1.64)\n'
+                                  'cccbf_eta = CC-CBF, 여유 z = √η = 2.80 (TRCBF 타원과 같은 크기, 12-03 추가)\n'
                                   'ball = TRCBF-ball\nnominal = x̂ 에서 CBF\nnone = 장애물 무시, PP 만\n'
-                                  '★ mrcbf·cccbf 는 젯슨에 cvxpy + clarabel 이 있어야 한다')
+                                  '★ mrcbf·cccbf·cccbf_eta 는 젯슨에 cvxpy + clarabel 이 있어야 한다')
         self.tc_v = QtWidgets.QDoubleSpinBox()
         self.tc_v.setRange(0.2, 1.5)
         self.tc_v.setSingleStep(0.25)
@@ -667,7 +669,7 @@ class Panel(QtWidgets.QWidget):
 
     def start_trcbf(self, bench):
         m, v, l, sc = self.tc_method.currentText(), self.tc_v.value(), self.tc_l.value(), self.tc_scen.currentData()
-        if m in ('mrcbf', 'cccbf') and not getattr(self, 'tc_cvxpy', True):
+        if m in ('mrcbf', 'cccbf', 'cccbf_eta') and not getattr(self, 'tc_cvxpy', True):
             return self.warn(f'{m} 는 젯슨에 cvxpy·clarabel 이 있어야 해요 (지금 없음).\n'
                              '젯슨에서: python3 -m pip install --user cvxpy clarabel "numpy<2"')
         opts = self._tc_opts(m)
@@ -753,7 +755,15 @@ class Panel(QtWidgets.QWidget):
                                  '1.00 = 연구실 맵. 11-15 대회장: 1.1 로 과조향 줄었지만 부족 → 1.2 시험')
         self.le_log = QtWidgets.QLineEdit()
         self.le_log.setPlaceholderText('비우면 기록 안 함')
+        # 12-03: 동역학 모델 (race.yaml hmpc.hyper_model). '' = 상수 MPC, 아니면 HyperPM .npz. 다음 시작부터
+        self.cb_model = nofocus(QtWidgets.QComboBox())
+        self.cb_model.setToolTip('상수 MPC = hmpc.yaml 재동정 H / HyperPM = 매 풀이마다 네트워크가 스테이지별 파라미터\n'
+                                 'Jp_lobby (J′) = 메인 PC 12-03 권장 (지금 차 1 s 예측 오차 −46 %). 재빌드 없음, 다음 시작부터\n'
+                                 '바꾸면 기록 태그를 hpm_/con_ + v_max 로 제안한다 (hpm_v30_… 처럼 시작하거나 비었거나 mocap 일 때만)')
+        self.cb_model.activated.connect(lambda _i: self._suggest_tag())
+        self.sp_vmax.valueChanged.connect(lambda _v: self._suggest_tag())
         rows = [('맵', self.cb_map), ('트랙', self.cb_track), ('최고 속도 [m/s]', self.sp_vmax),
+                ('모델', self.cb_model),
                 ('장애물', self.cb_obs), ('오도메트리', self.cb_odom), ('맵 고정', self.cb_pin),
                 ('mocap 속도', self.cb_vel),
                 ('마찰 계수', self.sp_fric), ('조향 여유', self.sp_steer),
@@ -1001,6 +1011,11 @@ class Panel(QtWidgets.QWidget):
             self.state_lbl.setText('젯슨: 끝남 (화면 탭에서 마지막 출력 확인)')
         else:
             self.state_lbl.setText('젯슨: 대기 (실행 중인 것 없음)')
+        if alive and 'hyper_model' in s and mode not in ('trcbf', 'trcbf_bench', 'mapping'):
+            hm = s.get('hyper_model', '') or ''
+            hm = os.path.basename(hm)[:-4] if hm.endswith('.npz') else hm
+            # race.yaml 값이다 — 실행 중에 바꿨으면 지금 도는 것과 다를 수 있다 (다음 시작부터)
+            self.state_lbl.setText(self.state_lbl.text() + ('  · 모델 HyperPM ' + hm if hm else '  · 모델 상수'))
         if alive:
             dots = []
             for k, t in [('bringup', '드라이버'), ('lidar', '라이다'), ('carto', 'Cartographer'),
@@ -1103,6 +1118,7 @@ class Panel(QtWidgets.QWidget):
             kv = dict(l.split('=', 1) for l in out.splitlines() if '=' in l)
             self.maps = [x for x in kv.get('maps', '').split(',') if x]
             self.tracks = [x for x in kv.get('tracks', '').split(',') if x]
+            self.hyper_models = [x for x in kv.get('hyper_models', '').split(',') if x]
             sc = [x for x in kv.get('trcbf_scenarios', '').split(',') if x]
             if sc:
                 self._tc_fill_scen(sc)
@@ -1153,7 +1169,40 @@ class Panel(QtWidgets.QWidget):
             lg = s.get('log', '')
             self.le_log.setText('' if lg in ("''", '""') else lg)
             self.yaml_loaded = True
+        self._fill_models(self.cb_model.currentData() if keep_edits and self.cb_model.count() else s.get('hyper_model', ''))
         self.check_cfg()
+
+    HYPER_DIR = 'src/mlcs_mpc/config/hyper/'
+
+    def _fill_models(self, cur):
+        """모델 콤보: 상수 + 젯슨의 .npz 목록. cur (race.yaml 값) 가 목록에 없어도 넣어 보여 준다."""
+        cur = cur or ''
+        items = [('상수 MPC (hmpc.yaml)', '')]
+        names = list(self.hyper_models)
+        if cur and os.path.basename(cur) not in names:
+            names.append(os.path.basename(cur))
+        for n in names:
+            lab = f'HyperPM {n[:-4] if n.endswith(".npz") else n}'
+            if n == 'Jp_lobby.npz':
+                lab += ' (J′, 권장)'
+            items.append((lab, self.HYPER_DIR + n))
+        self.cb_model.blockSignals(True)
+        self.cb_model.clear()
+        for lab, data in items:
+            self.cb_model.addItem(lab, data)
+        i = self.cb_model.findData(cur if not cur or cur.startswith(self.HYPER_DIR) else self.HYPER_DIR + os.path.basename(cur))
+        self.cb_model.setCurrentIndex(max(i, 0))
+        self.cb_model.blockSignals(False)
+
+    def _suggest_tag(self):
+        """모델·v_max 를 바꾸면 기록 태그 앞부분을 hpm_v30 / con_v30 로 (뒤 _a1 같은 꼬리는 둔다).
+        손으로 쓴 다른 태그는 건드리지 않는다: 비었거나 mocap 이거나 hpm_/con_v<숫자> 로 시작할 때만."""
+        t = self.le_log.text().strip()
+        m = re.fullmatch(r'(?:hpm|con)_v\d+(_.*)?', t)
+        if not (t in ('', 'mocap', "''") or m):
+            return
+        pre = ('hpm' if self.cb_model.currentData() else 'con') + f'_v{round(self.sp_vmax.value() * 10):02d}'
+        self.le_log.setText(pre + (m.group(1) or '' if m else ''))
 
     def map_changed(self, m):
         # 같은 맵에서 만든 트랙(<맵>_track)이 있으면 자동으로 고른다
@@ -1181,6 +1230,7 @@ class Panel(QtWidgets.QWidget):
                 'friction': f'{self.sp_fric.value():.2f}', 'steer_plan_frac': f'{self.sp_steer.value():.2f}',
                 'wall_margin': f'{self.sp_wall.value():.2f}', 'wall_margin_inner': f'{self.sp_wall_in.value():.2f}',
                 'steer_gain': f'{self.sp_sgain.value():.2f}',
+                'hyper_model': self.cb_model.currentData() or '',
                 'log': self.le_log.text().strip()}
         def same(k, v):
             cur = self.st.get(k, '') or ''
@@ -1190,7 +1240,7 @@ class Panel(QtWidgets.QWidget):
                     return abs(float(cur) - float(v)) < 1e-9
                 except ValueError:
                     return False
-            return cur == v or (k == 'log' and v == '' and cur in ("''", '""'))
+            return cur == v or (k in ('log', 'hyper_model') and v == '' and cur in ("''", '""'))
         changes = {k: v for k, v in want.items() if not same(k, v)}
         if not changes:
             self.note('설정: 바뀐 값이 없습니다')
@@ -1198,6 +1248,8 @@ class Panel(QtWidgets.QWidget):
         for k, v in changes.items():
             if k in ('map', 'track', 'log') and not re.fullmatch(r'[A-Za-z0-9_.-]*', v):
                 return self.warn(f'{k} 값에 쓸 수 없는 글자가 있어요: {v}')
+            if k == 'hyper_model' and v and not re.fullmatch(re.escape(self.HYPER_DIR) + r'[A-Za-z0-9_.-]+\.npz', v):
+                return self.warn(f'모델 경로가 이상해요: {v}')
         text = '\n'.join(f'  {k}: {self.st.get(k, "")} → {v}' for k, v in changes.items())
         if self.st.get('session') == '1':
             text += '\n\n지금 실행 중인 것에는 적용되지 않아요. 다음 시작부터 적용돼요.'

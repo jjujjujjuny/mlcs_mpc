@@ -19,7 +19,7 @@
 #     lists               맵·트랙 목록 (필요할 때만)
 #     screen              tmux 'race' 화면 마지막 80줄 (그 탭을 볼 때만)
 #     logs                로그 파일들 tail -F (연결 하나로 계속)
-#     set <키> <값>       race.yaml 값 바꾸기 (map track v_max obstacles log loc_odom map_pin vel_source friction steer_plan_frac wall_margin wall_margin_inner steer_gain delay_comp act_delay)
+#     set <키> <값>       race.yaml 값 바꾸기 (map track v_max hyper_model obstacles log loc_odom map_pin vel_source friction steer_plan_frac wall_margin wall_margin_inner steer_gain delay_comp act_delay)
 #     start bench|race|mapping|manual|pathrec
 #     start trcbf|trcbf_bench <method> <v_ref> <lookahead> [시나리오|-] [reverse:=… v_dead:=… qv:=… k_alpha:=… gamma:=… noise:=iso|aniso]
 #                                                                       TRCBF / pure pursuit (drive.sh trcbf)
@@ -79,6 +79,7 @@ status)
             k=$1; sub(":","",k); v=$0; sub(/^[^:]*:[ \t]*/,"",v); sub(/[ \t]*#.*/,"",v); gsub(/"/,"",v)
             if (!(k in seen)) { print k "=" v; seen[k]=1 } }
         /^  v_max:/ && !vm { v=$2; print "v_max=" v; vm=1 }
+        /^  hyper_model:/ && !hm { v=$0; sub(/^[^:]*:[ \t]*/,"",v); sub(/[ \t]*#.*/,"",v); gsub(/["\047]/,"",v); print "hyper_model=" v; hm=1 }
         /^  delay_comp:/ && !dc { v=$2; print "delay_comp=" v; dc=1 }
         /^  act_delay:/ && !ad { v=$2; print "act_delay=" v; ad=1 }
         /^  friction:/ && !fr { v=$2; print "friction=" v; fr=1 }
@@ -92,8 +93,9 @@ lists)
     light
     echo "maps=$(ls -t "$ROOT"/maps/*.pbstream 2>/dev/null | xargs -r -n1 basename | sed 's/\.pbstream$//' | paste -sd,)"
     echo "tracks=$(cd "$ROOT/lab_map/data/tracks" 2>/dev/null && ls -td -- */ | tr -d / | paste -sd,)"
+    echo "hyper_models=$(cd "$ROOT/src/mlcs_mpc/config/hyper" 2>/dev/null && ls -- *.npz 2>/dev/null | paste -sd,)"
     echo "trcbf_scenarios=$(cd "$ROOT/src/trcbf_ros/config" 2>/dev/null && ls scenario_*.yaml | sed 's/^scenario_//; s/\.yaml$//' | paste -sd,)"
-    # mrcbf·cccbf 용 (파이썬을 띄우지 않고 설치 폴더만 본다)
+    # mrcbf·cccbf·cccbf_eta 용 (파이썬을 띄우지 않고 설치 폴더만 본다)
     #   ★ 12-03: ls -d 는 경로 하나라도 없으면 실패라 '없음' 으로 잘못 나왔다 → 하나라도 있으면 1
     c=0; for d in "$HOME"/.local/lib/python3*/site-packages/cvxpy /usr/lib/python3/dist-packages/cvxpy /usr/local/lib/python3*/dist-packages/cvxpy; do [ -d "$d" ] && c=1; done; echo "cvxpy=$c"
     ;;
@@ -174,10 +176,22 @@ set)
                    # hmpc: 아래 두 칸 들여쓴 키. 없으면 hmpc: 바로 아래에 넣는다
                    if grep -qE "^  $k:" "$YAML"; then sed -i -E "s/^(  $k:[[:space:]]*)[^[:space:]#]+/\1$v/" "$YAML"
                    else sed -i -E "0,/^hmpc:/s//hmpc:\n  $k: $v/" "$YAML"; fi ;;
+        hyper_model)
+                   # 12-03: '' (또는 "''") = 상수 MPC, 아니면 src/mlcs_mpc/config/hyper/<이름>.npz. 다음 시작부터 적용
+                   [ "$v" = "''" ] && v=""
+                   if [ -n "$v" ]; then
+                       [[ "$v" =~ ^src/mlcs_mpc/config/hyper/[A-Za-z0-9_.-]+\.npz$ ]] || { echo "✗ hyper_model 형식: $v"; exit 1; }
+                       [ -f "$ROOT/$v" ] || { echo "✗ hyper_model 파일 없음: $v"; exit 1; }
+                       q="\"$v\""
+                   else
+                       q="''"
+                   fi
+                   grep -qE "^  hyper_model:" "$YAML" || { echo "✗ race.yaml 에 hyper_model 줄이 없습니다"; exit 1; }
+                   sed -i -E "0,/^  hyper_model:/s@^(  hyper_model:[[:space:]]*)(\"[^\"]*\"|'[^']*'|[^[:space:]#]*)@\1$q@" "$YAML" ;;
         *) echo "✗ 바꿀 수 없는 키: $k"; exit 1 ;;
     esac
     [ "$k" = steer_gain ] && { echo "✓ steer_gain = $v ($(sed -n 's/^  steer_map_act:[[:space:]]*//p' "$YAML" | head -1))"; exit 0; }
-    echo "✓ $k = $(case "$k" in v_max|friction|steer_plan_frac|wall_margin|wall_margin_inner|delay_comp|act_delay) sed -n "s/^  $k:[[:space:]]*\([^[:space:]#]*\).*/\1/p" "$YAML" | head -1 ;; *) yaml_get "$k" ;; esac)"
+    echo "✓ $k = $(case "$k" in v_max|hyper_model|friction|steer_plan_frac|wall_margin|wall_margin_inner|delay_comp|act_delay) sed -n "s/^  $k:[[:space:]]*\([^[:space:]#]*\).*/\1/p" "$YAML" | head -1 ;; *) yaml_get "$k" ;; esac)"
     ;;
 start)
     # ★ light 를 부르지 않는다 (위 원칙)
@@ -220,7 +234,7 @@ start)
             done
             [[ "$ts" =~ ^[a-z0-9_]*$ ]] || { echo "✗ scenario: $ts"; exit 1; }
             [ -z "$ts" ] || [ -f "$ROOT/src/trcbf_ros/config/scenario_$ts.yaml" ] || { echo "✗ 시나리오 파일 없음: scenario_$ts.yaml"; exit 1; }
-            [[ "$tm" =~ ^(none|nominal|trcbf|ball|mrcbf|cccbf)$ ]] || { echo "✗ method: $tm"; exit 1; }
+            [[ "$tm" =~ ^(none|nominal|trcbf|ball|mrcbf|cccbf|cccbf_eta)$ ]] || { echo "✗ method: $tm"; exit 1; }
             [[ "$tv" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v x="$tv" 'BEGIN{exit !(x >= 0.2 && x <= 1.5)}' \
                 || { echo "✗ v_ref (0.2~1.5): $tv"; exit 1; }
             [[ "$tl" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v x="$tl" 'BEGIN{exit !(x >= 0.3 && x <= 2.0)}' \
