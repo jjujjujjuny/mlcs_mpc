@@ -498,7 +498,7 @@ class Panel(QtWidgets.QWidget):
         self.tc_rev.setToolTip('reverse:= — 길이 막히면 후진 cone 도 푼다')
         self.tc_db = QtWidgets.QCheckBox('데드밴드 0.105')
         self.tc_db.setToolTip('v_dead:=0.105 / 0 — VESC 가 못 돌리는 0 < |v| < 0.105 m/s 를 QP 가 안 고른다\n'
-                              'mrcbf 는 데드밴드가 없어 자동으로 끈다')
+                              '12-02 부터 모든 방법 (mrcbf·cccbf 포함) 에 같은 값으로 들어간다')
         self.tc_qv = QtWidgets.QCheckBox('Q(v)')
         self.tc_qv.setToolTip('qv:=true / false — EKF process noise 를 속도 비례로 (끄면 11-30 상수 Q, config/qv_off.yaml)')
         self.tc_ka = QtWidgets.QDoubleSpinBox()

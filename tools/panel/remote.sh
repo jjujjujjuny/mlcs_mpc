@@ -29,6 +29,9 @@
 #     maptrack <맵>       맵으로 트랙 만들기 (백그라운드)
 #     usage               drive.sh·race.sh·bat.sh 맨 위 사용법 주석 (명령어 탭을 열 때만)
 #     tunnel              노트북 SSH 터널(tools/zenoh/link.sh)의 젯슨 쪽. 그 터널 sshd 만 코어 0-3·nice 19
+#     autoquiet on|off    start (race·mapping·pathrec·trcbf) 때 drive.sh quiet 자동 실행 켜기/끄기
+#                         (~/.mlcs_auto_quiet 파일. 인자 없으면 지금 값. 기본 끔 — 12-03)
+#     quiet               지금 바로 drive.sh quiet (젯슨 VS Code·크롬·RViz 닫기 — 그 안의 Claude 도 꺼진다)
 # ============================================================================
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -281,7 +284,8 @@ savemap|maptrack)
     echo "✓ $1 $n 시작 — '작업' 로그 탭에서 진행 확인"
     ;;
 *)
-    sed -n '3,30p' "$0" | sed 's/^# \{0,1\}//'
+    # 머리 주석 전체 (3번째 줄부터 닫는 ==== 줄 전까지) — 줄 번호를 박으면 명령이 늘 때 잘린다
+    awk 'NR>=3 && /^# =+$/ {exit} NR>=3' "$0" | sed 's/^# \{0,1\}//'
     exit 1
     ;;
 esac
