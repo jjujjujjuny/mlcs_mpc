@@ -12,7 +12,7 @@ HyperPM vs 상수 비교의 자세한 표·그림은 [2026-12-03_HyperPM_vs_상�
 | cccbf_eta (저녁) | 연구원님 새 method (여유 z = √η = 2.80, cccbf 1.64). 8 run, 1.5 m/s·k5 에서 2 번 안전선 침범 뒤 QP infeasible 정지 (side040 4 cm, arc015 21 cm) |
 | HyperPM | 실주행에서 워커가 첫 응답에 죽던 버그 수정 → **오늘이 HyperPM 첫 실제 실차 데이터**. 저속 발산 막으려 hyper_v_min 1.0, hyper_blend 0.5 |
 | HyperPM vs 상수 | megalab_wide2 v3.0~5.9. 최고 랩 HyperPM 4.92 s (상수 5.03), 평균은 ±0.07 s 안. HyperPM 은 첫 코너 바깥으로 32~39 cm 벌어지고 솔버 고장 5 회 (상수 0) |
-| 트랙 | megalab_wide2 (mocap 약한 아래쪽 0.21 m 안쪽으로, 그 구간 바깥 벽 0.30) — 지금 race.yaml 트랙 |
+| 트랙 | megalab_wide2 (mocap 약한 아래쪽 0.21 m 안쪽으로, 그 구간 바깥 벽 0.30). 마지막 3 run 은 lab1201 |
 | 데이터 | trcbf 브랜치: `runs_20261203_trcbf` (a02c574), `runs_20261203_trcbf2` (3eacffb). main: `runs_20261203_hpm` (3651458), GIF (5f184c2) |
 
 ## 1. 환경·도구
@@ -84,4 +84,4 @@ solve p95 15.6~23.3 ms. 같은 칸 cccbf 재주행은 이번에 없음. 해석�
 3. M_1203 (v ≥ 3 권장) 실차는 아직 안 함.
 4. 주행 전 기록 태그 확인 습관 — 또는 태그를 모델·v_max 에서 자동으로 만들게.
 5. TRCBF: 연구원님 다음 지시 대기 (같은 칸 cccbf 짝 비교는 못 함).
-6. race.yaml (커밋 안 함) 지금: track megalab_wide2, v_max 5.9, hyper_model Jp_lobby, hyper_v_min 1.0 / blend 0.5. 다음에 상수부터 시작하면 모델 칸 확인.
+6. race.yaml (커밋 안 함) 지금: track **lab1201** (마지막 주행), v_max 5.9, hyper_model Jp_lobby, hyper_v_min 1.0 / blend 0.5. 다음에 상수부터 시작하면 모델 칸 확인.
