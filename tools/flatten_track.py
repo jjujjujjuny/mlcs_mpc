@@ -143,6 +143,18 @@ if '--prep' in sys.argv:
         n = 10      # ±0.5 m 최소 (부드럽게)
         return np.array([w[[(j + i) % len(w) for i in range(-n, n + 1)]].min() for j in range(len(w))])
     wl, wr = wall(+1), wall(-1)
+    # ★ 12-03 --wright-max S0 S1 W / --wleft-max S0 S1 W (여러 번): 새 트랙 s ∈ [S0, S1] 의 오른쪽/왼쪽 벽을 W 이하로.
+    #   megalab_wide2: mocap 이 약한 곳은 중심선이 아니라 빠를 때 차가 바깥으로 밀려나는 자리 (12-01 끊김 7 번 모두
+    #   중심선 바깥 0.19~0.37 m). 중심선을 당기면 벽이 0.50 으로 넓어져 차가 다시 거기까지 간다 → 그 구간 바깥 벽을 묶는다
+    _a = sys.argv[1:]
+    for _i, _k in enumerate(_a):
+        if _k in ('--wright-max', '--wleft-max'):
+            _s0, _s1, _w = map(float, _a[_i + 1:_i + 4])
+            _m = (SS >= _s0) & (SS <= _s1)
+            if _k == '--wright-max':
+                wr = np.where(_m, np.minimum(wr, _w), wr)
+            else:
+                wl = np.where(_m, np.minimum(wl, _w), wl)
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     os.makedirs(os.path.join(root, 'lab_map/data/tracks', name), exist_ok=True)
     out = os.path.join(root, 'lab_map/data/tracks', name, f'prep_{name}.csv')
