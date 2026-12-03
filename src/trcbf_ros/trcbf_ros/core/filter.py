@@ -39,6 +39,9 @@ Methods:
   'cccbf'    CC-CBF baseline: one second-order cone per obstacle row, the first-order Gaussian chance constraint
              Pr(CBF condition) >= gamma (core/cccbf.py), z_gamma = Phi^{-1}(gamma) of the same gamma. No margin.
              Linear alpha.
+  'cccbf_eta' the same rows with z = sqrt(eta), the radius of TRCBF's confidence ellipsoid (2.80 at gamma 0.95, 3 dof)
+             instead of z_gamma (1.64): CC-CBF with the margin of TRCBF, so that a difference between the two is not
+             the size of the margin (2026-12-03).
   The SOCP baselines share the input set (cones, steering window, speed deadband with the stop candidate) and the
   cost with the QP methods; they are solved with cvxpy and Clarabel (core/socp.py, pip install cvxpy clarabel).
 
@@ -90,9 +93,10 @@ from trcbf_ros.core.model import N_LIFT, N_STATE, d_matrices, disc_map, g_matrix
 from trcbf_ros.core.trs import TRSWorkspace
 
 H_OBS = np.diag([2.0, 2.0, 0.0])
-CASE_CODE = {'interior': 0, 'regular': 1, 'hard': 2, 'hard_multi': 3, 'nominal': -1, 'mrcbf': -2, 'cccbf': -3}
-METHODS = ('none', 'nominal', 'trcbf', 'ball', 'mrcbf', 'cccbf')
-SOCP_METHODS = ('mrcbf', 'cccbf')
+CASE_CODE = {'interior': 0, 'regular': 1, 'hard': 2, 'hard_multi': 3, 'nominal': -1, 'mrcbf': -2, 'cccbf': -3,
+             'cccbf_eta': -4}
+METHODS = ('none', 'nominal', 'trcbf', 'ball', 'mrcbf', 'cccbf', 'cccbf_eta')
+SOCP_METHODS = ('mrcbf', 'cccbf', 'cccbf_eta')
 ALPHA_FORMS = ('linear', 'sat', 'sqrt')
 N_INPUT_ROWS = 4
 CONE_FORWARD, CONE_REVERSE, CONE_NONE, CONE_STOP = 1, -1, 0, 2
@@ -170,6 +174,8 @@ class SafetyFilter:
         if method == 'cccbf':
             from trcbf_ros.core.margin import norm_ppf
             self.z = norm_ppf(float(gamma))
+        elif method == 'cccbf_eta':
+            self.z = math.sqrt(self.eta)  # TRCBF's ellipsoid radius in standard deviations
         if method == 'mrcbf' and any(float(ob.ell) != 0.0 for ob in self.obstacles):
             raise ValueError('mrcbf is written for the disc at the control point (ell = 0)')
         self._soc = None

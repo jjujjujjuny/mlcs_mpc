@@ -94,7 +94,7 @@ class Config:
     obs_r: list = field(default_factory=lambda: [0.12, 0.12, 0.12])
     obs_lateral: float = -1.0
     # filter
-    method: str = 'trcbf'              # none | nominal | trcbf | ball | mrcbf | cccbf (mrcbf, cccbf need cvxpy)
+    method: str = 'trcbf'              # none | nominal | trcbf | ball | mrcbf | cccbf | cccbf_eta (the last three need cvxpy)
     w_omega: float = 1.0               # steering cost weight: (v - v_des)^2 + w_omega (omega - omega_des)^2
     margin: bool = False               # trcbf: margin c(t) of Corollary 2 (False: c = 1); see README
     gamma: float = 0.95
@@ -138,7 +138,7 @@ class Config:
         if self.lifted:
             if self.eta_dof != N_LIFT:
                 raise ValueError(f'the lifted state needs eta_dof {N_LIFT} (the whole state), got {self.eta_dof}')
-            if self.method not in ('none', 'nominal', 'trcbf', 'cccbf'):
+            if self.method not in ('none', 'nominal', 'trcbf', 'cccbf', 'cccbf_eta'):
                 raise ValueError(f'method {self.method!r} is written for the pose state')
             if self.margin and self.method == 'trcbf':
                 raise ValueError('margin (Corollary 2) is not derived for the lifted state')
@@ -166,7 +166,7 @@ class Config:
             raise ValueError(f'alpha_form must be one of {ALPHA_FORMS}, got {self.alpha_form!r}')
         if self.alpha_form != 'linear' and not (math.isfinite(self.alpha_a) and self.alpha_a > 0.0):
             raise ValueError(f'alpha_form {self.alpha_form!r} needs alpha_a > 0, got {self.alpha_a}')
-        if self.alpha_form != 'linear' and self.method in ('mrcbf', 'cccbf'):
+        if self.alpha_form != 'linear' and self.method in ('mrcbf', 'cccbf', 'cccbf_eta'):
             raise ValueError(f'{self.method} is implemented for the linear alpha only')
         self.ticks_per_meas()
         self.obstacle_sd()

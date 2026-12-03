@@ -114,10 +114,11 @@ def main():
         runs.append(('mrcbf', replace(base, method='mrcbf', margin=False)))
     if socp:
         runs.append(('cccbf', replace(base, method='cccbf', margin=False)))
+        runs.append(('cccbf_eta', replace(base, method='cccbf_eta', margin=False)))
     if base.lifted:
         print('(c(t), ball, mrcbf skipped: written for the pose state)')
     if not socp:
-        print('(mrcbf, cccbf skipped: pip install cvxpy clarabel)')
+        print('(mrcbf, cccbf, cccbf_eta skipped: pip install cvxpy clarabel)')
     for name, cfg in runs:
         s = [summarize(simulate(cfg, path, k, args.time, lag, not args.no_process_noise),
                        len(cfg.obs_s) * len(cfg.discs()))

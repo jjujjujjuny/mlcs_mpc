@@ -65,7 +65,8 @@ ros2 launch trcbf_ros trcbf.launch.py bench:=true
 # ④ 주행 (run 마다 로그 하나, noise seed = seed + run 번호)
 ros2 launch trcbf_ros trcbf.launch.py method:=trcbf noise:=aniso seed:=0 max_time:=60 tag:=S2
 
-# 비교 방법: method:=ball (TRCBF-ball), method:=mrcbf (MR-CBF), method:=cccbf (CC-CBF) — mrcbf·cccbf 는 아래 cvxpy 설치 필요.
+# 비교 방법: method:=ball (TRCBF-ball), method:=mrcbf (MR-CBF), method:=cccbf (CC-CBF), method:=cccbf_eta (CC-CBF, TRCBF 와 같은 여유)
+#   — mrcbf·cccbf·cccbf_eta 는 아래 cvxpy 설치 필요.
 #   모든 방법이 같은 설정 (입력 집합, 데드밴드, k_alpha, gamma) 으로 돈다
 ros2 launch trcbf_ros trcbf.launch.py method:=ball tag:=S2
 
@@ -130,7 +131,7 @@ $Q(v)$, 속도 데드밴드를 쓴다. 11-30 실차 로그 (바퀴가 명령을 
 제어판 값 (기본 0.75 / 0.75) 이 yaml 보다 앞선다.
 
 12-02 실험 후보 4개는 C 에서 속도와 $k_\alpha$ 만 바꾼 것이다. 시뮬레이션 (실차 맞춤 트윈, 저속 정지 포함) 에서
-장애물이 경로 옆 30·40 cm (`scenario:=side030`, `side040`) 일 때 골랐고, 같은 후보를 `method:=trcbf|mrcbf|cccbf` 로
+장애물이 경로 옆 30·40 cm (`scenario:=side030`, `side040`) 일 때 골랐고, 같은 후보를 `method:=trcbf|mrcbf|cccbf|cccbf_eta` 로
 돌려 비교한다.
 
 | 후보 | 인자 |
@@ -143,9 +144,19 @@ $Q(v)$, 속도 데드밴드를 쓴다. 11-30 실차 로그 (바퀴가 명령을 
 예) `./drive.sh trcbf scenario:=side030 method:=cccbf v_ref:=1.0 lookahead:=0.83 k_alpha:=3 tag:=c030`.
 1.5 m/s, $k_\alpha$ 5 는 30 cm 장면에서 시뮬레이션 20번 중 4–5번 필터가 멈췄다 (40 cm 는 20번 모두 통과).
 
+CC-CBF 는 두 가지다. 둘 다 같은 `gamma` 를 쓰고, 오차를 덮는 여유만 다르다.
+
+| method | 여유 ($\gamma$ 0.95) | 뜻 |
+|---|---|---|
+| `cccbf` | $z_\gamma=\Phi^{-1}(\gamma)=1.64$ | CBF 조건 하나가 매 순간 확률 $\gamma$ 로 성립 (원래 정의) |
+| `cccbf_eta` | $z=\sqrt{\eta_\gamma}=2.80$ | TRCBF 의 신뢰 타원 반지름과 같은 여유. 두 방법의 차이가 여유 크기 때문인지 가른다 |
+
+12-03 실차에서 `cccbf` 는 TRCBF 보다 가까이 지나가는 대신 arc015 1.5 m/s 에서 안전 원에 들어갔다. `cccbf_eta` 는 그 비교용이다.
+로그 파일 이름에 method 가 들어가므로 두 CC-CBF run 이 이름으로 구분된다.
+
 | 키 | 값 | 뜻 |
 |---|---|---|
-| `method` | `trcbf` | none / nominal / trcbf / ball (TRCBF-ball) / mrcbf (MR-CBF) / cccbf (CC-CBF) |
+| `method` | `trcbf` | none / nominal / trcbf / ball (TRCBF-ball) / mrcbf (MR-CBF) / cccbf (CC-CBF) / cccbf_eta (CC-CBF, $z=\sqrt\eta$) |
 | `w_omega` | 0.1 | steering cost weight. QP 비용 $(v-v_d)^2 + w_\omega(\omega-\omega_d)^2$. 1 이면 장애물 앞에서 피하지 않고 서기만 한다 |
 | `reverse` | true | 후진 허용. 전진 cone 과 후진 cone 에서 각각 풀고 비용이 작은 쪽을 쓴다. 길이 막힌 장면에 필요했다 |
 | `v_rev_max` | 0.5 | 후진 속도 상한 [m/s]. 실제 상한은 min(`v_rev_max`, `v_ref`) |
@@ -202,8 +213,8 @@ QP infeasible 연속 등) 혼자 다시 출발하지 않는다.
 | `cone` | 고른 입력 cone: 1 전진, −1 후진, 2 정지 (데드밴드 `v_dead` > 0 일 때의 u = 0), 0 infeasible |
 | `h{j}` | 장애물 j 의 실제 barrier (정답 기준, 음수면 충돌) |
 | `B{j}` | robust 값 $B(\hat x, P)$. 모든 method 에서 정의가 같다 |
-| `Bc{j}` | filter 가 지킨 값: trcbf 는 $B(\hat x, cP)$, ball 은 ball 값, nominal 은 $h(\hat x)$, none·mrcbf·cccbf 는 nan |
-| `lam{j}, case{j}` | TRS multiplier, case (0 interior, 1 regular, 2 hard, 3 hard_multi; −1 nominal, −2 mrcbf, −3 cccbf) |
+| `Bc{j}` | filter 가 지킨 값: trcbf 는 $B(\hat x, cP)$, ball 은 ball 값, nominal 은 $h(\hat x)$, none·mrcbf·cccbf·cccbf_eta 는 nan |
+| `lam{j}, case{j}` | TRS multiplier, case (0 interior, 1 regular, 2 hard, 3 hard_multi; −1 nominal, −2 mrcbf, −3 cccbf, −4 cccbf_eta) |
 | `zh_c, zh_s, P4_*` | 상태를 (x, y, cos θ, sin θ) 로 둘 때만: EKF 의 cos·sin 추정과 4×4 공분산 |
 
 ## 실차 전에 (맥/PC, ROS 불필요)
@@ -214,7 +225,7 @@ python3 src/trcbf_ros/test/test_node_fake.py    # 노드의 정지/재출발/래
 cd src/trcbf_ros && python3 -m trcbf_ros.core.sim --path ../mlcs_mpc/waypoints/1108_5_track_mocap.csv [--lag] [--noise aniso]
 ```
 
-`core/sim.py` 는 `config/trcbf.yaml` 을 읽어 모든 method 를 데드밴드까지 같은 설정으로 돌린다 (mrcbf, cccbf 는
+`core/sim.py` 는 `config/trcbf.yaml` 을 읽어 모든 method 를 데드밴드까지 같은 설정으로 돌린다 (mrcbf, cccbf, cccbf_eta 는
 cvxpy 가 있을 때만). 상태를 (x, y, cos θ, sin θ) 로 두면 margin $c(t)$, ball, mrcbf 는 건너뛴다.
 
 ## 알려진 문제
@@ -264,5 +275,6 @@ cvxpy 가 있을 때만). 상태를 (x, y, cos θ, sin θ) 로 두면 margin $c(
   멈출 때 EKF 는 u=0 을 믿지만 차는 관성으로 더 간다. `q_pos`, `q_theta` 는 주행 로그의 NEES 로 맞춘다.
 - 이론의 보장은 각 시각의 $\mathbb P(x(t)\in\mathcal C)\ge\gamma$ 이다. 경계에 붙어 달리는 동안
   한 번도 위반하지 않을 확률이 아니므로, "unsafe run 비율" 은 0 이 아니어도 된다.
-- 12-01 에 젯슨에서 trcbf 로 37 run 을 돌렸다 (`data/runs/runs_20261201_trcbf*.tar.gz`). cccbf 와 새 형식 시나리오는
-  ROS 위에서 아직 띄우지 않았으니, 처음에는 `bench:=true` 로 한 번 띄워 본다.
+- 12-01 에 젯슨에서 trcbf 로 37 run 을 돌렸다 (`data/runs/runs_20261201_trcbf*.tar.gz`). 12-03 에는 mrcbf·cccbf 와 새 형식
+  시나리오를 처음 돌렸다 (`runs_20261203_trcbf.tar.gz`). cccbf_eta 는 아직 실차에서 안 돌렸으니, 처음에는 `bench:=true` 로
+  한 번 띄워 본다.
