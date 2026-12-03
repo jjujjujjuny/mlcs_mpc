@@ -431,14 +431,19 @@ class Panel(QtWidgets.QWidget):
                               tip='/mpc/go — 조이스틱 B 와 같다. 정지는 조이스틱 LB/START')
         self.b_rviz = self._btn('RViz 열기', self.open_rviz, tip='노트북 RViz (2D Pose Estimate 는 여기서)')
         self.b_term = self._btn('젯슨 터미널', self.open_term, tip='젯슨 tmux 화면에 붙기 (Ctrl+b d 로 빠지기)')
+        self.cb_autoquiet = QtWidgets.QCheckBox('주행 시작 때 VS Code·크롬 자동 끄기')
+        self.cb_autoquiet.setToolTip('켜면 주행·맵핑·경로 기록·TRCBF 시작 때 젯슨 VS Code·크롬·RViz 를 닫는다 (CPU 를 주행에).\n'
+                                     '끄면 그대로 둔다 (12-03 기본 끔). 젯슨 ~/.mlcs_auto_quiet 파일로 기억')
+        self.cb_autoquiet.clicked.connect(lambda on: self.remote(['autoquiet', 'on' if on else 'off'], then_poll=True))
         self.b_quiet = self._btn('젯슨 VS Code·크롬 끄기', self.quiet,
                                  tip='./drive.sh quiet — 젯슨의 VS Code·크롬·RViz 를 닫아 CPU 를 주행에 몰아준다\n'
-                                     '(주행 시작·맵핑 시작은 자동으로 한다. ROS 노드는 건드리지 않음)')
+                                     '(아래 체크를 켜면 주행 시작 때 자동으로. ROS 노드는 건드리지 않음)')
         for i, b in enumerate([self.b_bench, self.b_race, self.b_mapping,
                                self.b_manual, self.b_pathrec, self.b_go,
                                self.b_int, self.b_kill, self.b_rviz,
                                self.b_term, self.b_quiet]):
             g.addWidget(b, 2 + i // 3, i % 3)
+        g.addWidget(self.cb_autoquiet, 2 + (i + 1) // 3 + 1, 0, 1, 3)
         return box
 
     def _trcbf_box(self):
@@ -447,9 +452,10 @@ class Panel(QtWidgets.QWidget):
         box = QtWidgets.QGroupBox('TRCBF / pure pursuit (젯슨, trcbf.yaml 의 웨이포인트)')
         g = QtWidgets.QGridLayout(box)
         self.tc_method = nofocus(QtWidgets.QComboBox())
-        self.tc_method.addItems(['none', 'nominal', 'trcbf', 'ball', 'mrcbf'])
-        self.tc_method.setToolTip('none = 장애물 무시, PP 만\nnominal = x̂ 에서 CBF\ntrcbf = 논문 방법\n'
-                                  'ball = TRCBF-ball\nmrcbf = MR-CBF (젯슨에 cvxpy 필요)')
+        self.tc_method.addItems(['trcbf', 'mrcbf', 'cccbf', 'ball', 'nominal', 'none'])
+        self.tc_method.setToolTip('trcbf = 논문 방법 (TRS)\nmrcbf = MR-CBF (SOCP)\ncccbf = CC-CBF (chance constraint, SOCP)\n'
+                                  'ball = TRCBF-ball\nnominal = x̂ 에서 CBF\nnone = 장애물 무시, PP 만\n'
+                                  '★ mrcbf·cccbf 는 젯슨에 cvxpy + clarabel 이 있어야 한다')
         self.tc_v = QtWidgets.QDoubleSpinBox()
         self.tc_v.setRange(0.2, 1.5)
         self.tc_v.setSingleStep(0.25)
@@ -468,9 +474,9 @@ class Panel(QtWidgets.QWidget):
             g.addWidget(QtWidgets.QLabel(lab), 0, 2 * c)
             g.addWidget(w, 0, 2 * c + 1)
         self.tc_scen = nofocus(QtWidgets.QComboBox())
-        self.tc_scen.addItem('기본 (장애물 3개, 1108_5 기준 배치)', '')
-        self.tc_scen.addItem('side1 — 직선, 경로 옆 0.4 m 장애물 1개', 'side1')
-        self.tc_scen.setToolTip('src/trcbf_ros/config/scenario_<이름>.yaml 을 trcbf.yaml 위에 덮어쓴다\n'
+        self._tc_fill_scen(['side1', 'side040', 'side030', 'arc015'])    # 젯슨 목록이 오면 다시 채운다 (reload_lists)
+        self.tc_scen.setToolTip('src/trcbf_ros/config/scenario_<이름>.yaml (젯슨 목록)\n'
+                                'side040 = side1 (경로 옆 0.4 m), side030 = 0.3 m, arc015 = 큰 원 경계를 따라 1.15 m\n'
                                 'method none 이면 장애물은 RViz 에만 보이고 피하지 않는다')
         g.addWidget(QtWidgets.QLabel('장애물'), 1, 0)
         g.addWidget(self.tc_scen, 1, 1, 1, 5)
@@ -479,6 +485,10 @@ class Panel(QtWidgets.QWidget):
         for lab, key in [('C — 0.75 m/s, 후진, 데드밴드, Q(v), k_alpha 1 (기본)', 'C'),
                          ('A — 0.5 m/s, 후진, 데드밴드, Q(v), k_alpha 1', 'A'),
                          ('B — 0.5 m/s, 후진 끔, 데드밴드, Q(v), k_alpha 1', 'B'),
+                         ('12-02 후보 ① 0.75 m/s, k_alpha 2 (C 기반)', 'P1'),
+                         ('12-02 후보 ② 0.75 m/s, k_alpha 3', 'P2'),
+                         ('12-02 후보 ③ 1.0 m/s, k_alpha 3', 'P3'),
+                         ('12-02 후보 ④ 1.5 m/s, k_alpha 5 (side030 에서 시뮬 20 번 중 4~5 번 정지)', 'P4'),
                          ('11-30 — 0.5 m/s, 후진, 데드밴드 끔, 상수 Q, k_alpha 10 (r_car 는 0.32)', '1130'),
                          ('직접 (아래 칸을 손으로 바꿈)', '')]:
             self.tc_combo.addItem(lab, key)
@@ -503,6 +513,11 @@ class Panel(QtWidgets.QWidget):
             opt.addWidget(w)
         opt.addWidget(QtWidgets.QLabel('k_alpha'))
         opt.addWidget(self.tc_ka)
+        self.tc_gamma = nofocus(QtWidgets.QComboBox())
+        self.tc_gamma.addItems(['0.95', '0.99'])
+        self.tc_gamma.setToolTip('gamma:= — confidence level. 12-03 부터 기본 0.95 (12-01 실차는 0.99)')
+        opt.addWidget(QtWidgets.QLabel('γ'))
+        opt.addWidget(self.tc_gamma)
         opt.addStretch(1)
         g.addLayout(opt, 3, 0, 1, 6)
         self._tc_setting = False
@@ -511,7 +526,6 @@ class Panel(QtWidgets.QWidget):
             w.toggled.connect(self._tc_manual)
         self.tc_ka.valueChanged.connect(self._tc_manual)
         self.tc_v.valueChanged.connect(self._tc_manual)
-        self.tc_method.currentTextChanged.connect(lambda m: self.tc_db.setEnabled(m != 'mrcbf'))
         self._tc_apply_combo()
         self.b_tc_bench = self._btn('TRCBF bench', lambda: self.start_trcbf(True),
                                     tip='drive.sh trcbf bench:=true — 속도 0, 조향만 (거치대). 처음엔 이것부터')
@@ -527,6 +541,10 @@ class Panel(QtWidgets.QWidget):
         'A': (0.5, True, True, True, 1.0),
         'B': (0.5, False, True, True, 1.0),
         '1130': (0.5, True, False, False, 10.0),
+        'P1': (0.75, True, True, True, 2.0),     # 12-02 후보 (src/trcbf_ros/README) — C 에서 속도·k_alpha 만
+        'P2': (0.75, True, True, True, 3.0),
+        'P3': (1.0, True, True, True, 3.0),
+        'P4': (1.5, True, True, True, 5.0),
     }
 
     def _tc_apply_combo(self, *_):
@@ -549,15 +567,29 @@ class Panel(QtWidgets.QWidget):
             self.tc_combo.blockSignals(False)
 
     def _tc_opts(self, method):
-        o = [f'reverse:={str(self.tc_rev.isChecked()).lower()}',
-             f'qv:={str(self.tc_qv.isChecked()).lower()}',
-             f'k_alpha:={self.tc_ka.value():g}']
-        if method != 'mrcbf':           # mrcbf 는 launch 가 데드밴드를 끈다 (v_dead 를 주면 노드가 Config 오류)
-            o.append(f'v_dead:={0.105 if self.tc_db.isChecked() else 0}')
-        return o
+        # 12-02 부터 모든 방법이 같은 설정 (데드밴드 포함) 으로 돈다 (trcbf.launch)
+        return [f'reverse:={str(self.tc_rev.isChecked()).lower()}',
+                f'qv:={str(self.tc_qv.isChecked()).lower()}',
+                f'k_alpha:={self.tc_ka.value():g}',
+                f'v_dead:={0.105 if self.tc_db.isChecked() else 0}',
+                f'gamma:={self.tc_gamma.currentText()}']
+
+    def _tc_fill_scen(self, names):
+        cur = self.tc_scen.currentData() if self.tc_scen.count() else 'side040'
+        self.tc_scen.blockSignals(True)
+        self.tc_scen.clear()
+        self.tc_scen.addItem('기본 (trcbf.yaml 장애물 3개)', '')
+        for n in names:
+            self.tc_scen.addItem(n, n)
+        i = self.tc_scen.findData(cur)
+        self.tc_scen.setCurrentIndex(i if i >= 0 else 0)
+        self.tc_scen.blockSignals(False)
 
     def start_trcbf(self, bench):
         m, v, l, sc = self.tc_method.currentText(), self.tc_v.value(), self.tc_l.value(), self.tc_scen.currentData()
+        if m in ('mrcbf', 'cccbf') and not getattr(self, 'tc_cvxpy', True):
+            return self.warn(f'{m} 는 젯슨에 cvxpy·clarabel 이 있어야 해요 (지금 없음).\n'
+                             '젯슨에서: python3 -m pip install --user cvxpy clarabel "numpy<2"')
         opts = self._tc_opts(m)
         if not bench and not self.ask(f'★ 실제로 달립니다 — TRCBF method {m}, v_ref {v:.2f}, lookahead {l:.2f}, 장애물 {sc or "기본"}\n'
                                       f'{self.tc_combo.currentText()}\n{" ".join(opts)}\n\n'
@@ -869,6 +901,10 @@ class Panel(QtWidgets.QWidget):
 
     def refresh_run(self):
         s = self.st
+        if 'autoquiet' in s:
+            self.cb_autoquiet.blockSignals(True)
+            self.cb_autoquiet.setChecked(s['autoquiet'] == '1')
+            self.cb_autoquiet.blockSignals(False)
         alive = time.monotonic() - self.st_t < 3 * STATUS_PERIOD_MS / 1000
         mode = s.get('mode', '')
         ended = mode == 'ended'                 # 끝나고 화면만 남음 → 새로 시작할 수 있다
@@ -975,6 +1011,11 @@ class Panel(QtWidgets.QWidget):
             kv = dict(l.split('=', 1) for l in out.splitlines() if '=' in l)
             self.maps = [x for x in kv.get('maps', '').split(',') if x]
             self.tracks = [x for x in kv.get('tracks', '').split(',') if x]
+            sc = [x for x in kv.get('trcbf_scenarios', '').split(',') if x]
+            if sc:
+                self._tc_fill_scen(sc)
+            if 'cvxpy' in kv:
+                self.tc_cvxpy = kv['cvxpy'] == '1'
             self.fill_cfg(keep_edits=True)
         self.ssh.run(['lists'], done, tag='lists')
 

@@ -63,6 +63,7 @@ status)
     fi
     flag hmpc   'lib/mlcs_mpc/hmpc_node'
     flag trcbf  'lib/trcbf_ros/trcbf_node'
+    if [ -e "$HOME/.mlcs_auto_quiet" ]; then echo autoquiet=1; else echo autoquiet=0; fi
     flag carto  '/lib/cartographer_ros/cartographer_node'
     flag bringup '/lib/vesc_driver/vesc_driver_node'
     flag lidar  '/lib/urg_node/'
@@ -88,6 +89,9 @@ lists)
     light
     echo "maps=$(ls -t "$ROOT"/maps/*.pbstream 2>/dev/null | xargs -r -n1 basename | sed 's/\.pbstream$//' | paste -sd,)"
     echo "tracks=$(cd "$ROOT/lab_map/data/tracks" 2>/dev/null && ls -td -- */ | tr -d / | paste -sd,)"
+    echo "trcbf_scenarios=$(cd "$ROOT/src/trcbf_ros/config" 2>/dev/null && ls scenario_*.yaml | sed 's/^scenario_//; s/\.yaml$//' | paste -sd,)"
+    # mrcbf·cccbf 용 (파이썬을 띄우지 않고 설치 폴더만 본다)
+    if ls -d "$HOME"/.local/lib/python3*/site-packages/cvxpy /usr/lib/python3/dist-packages/cvxpy /usr/local/lib/python3*/dist-packages/cvxpy >/dev/null 2>&1; then echo cvxpy=1; else echo cvxpy=0; fi
     ;;
 usage)
     light
@@ -192,11 +196,12 @@ start)
             for a in "${@:7}"; do
                 case "$a" in
                     reverse:=true|reverse:=false|qv:=true|qv:=false) ;;
+                    gamma:=0.95|gamma:=0.99) ;;
                     v_dead:=*|k_alpha:=*)
                         x="${a#*:=}"
                         [[ "$x" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v x="$x" 'BEGIN{exit !(x <= 20)}' \
                             || { echo "✗ $a (숫자)"; exit 1; } ;;
-                    *) echo "✗ trcbf 인자: $a (reverse qv v_dead k_alpha 만)"; exit 1 ;;
+                    *) echo "✗ trcbf 인자: $a (reverse qv v_dead k_alpha gamma 만)"; exit 1 ;;
                 esac
                 tx="$tx $a"
                 case "$a" in        # 로그 tag 에 기본 (조합 C) 과 다른 것만
@@ -204,11 +209,12 @@ start)
                     qv:=false)      tt="${tt}_noqv" ;;
                     v_dead:=0|v_dead:=0.0*) [[ "${a#*:=}" =~ ^0(\.0*)?$ ]] && tt="${tt}_nodb" ;;
                     k_alpha:=*)     [[ "${a#*:=}" =~ ^1(\.0*)?$ ]] || tt="${tt}_ka${a#*:=}" ;;
+                    gamma:=0.99)    tt="${tt}_g99" ;;
                 esac
             done
             [[ "$ts" =~ ^[a-z0-9_]*$ ]] || { echo "✗ scenario: $ts"; exit 1; }
             [ -z "$ts" ] || [ -f "$ROOT/src/trcbf_ros/config/scenario_$ts.yaml" ] || { echo "✗ 시나리오 파일 없음: scenario_$ts.yaml"; exit 1; }
-            [[ "$tm" =~ ^(none|nominal|trcbf|ball|mrcbf)$ ]] || { echo "✗ method: $tm"; exit 1; }
+            [[ "$tm" =~ ^(none|nominal|trcbf|ball|mrcbf|cccbf)$ ]] || { echo "✗ method: $tm"; exit 1; }
             [[ "$tv" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v x="$tv" 'BEGIN{exit !(x >= 0.2 && x <= 1.5)}' \
                 || { echo "✗ v_ref (0.2~1.5): $tv"; exit 1; }
             [[ "$tl" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v x="$tl" 'BEGIN{exit !(x >= 0.3 && x <= 2.0)}' \
@@ -229,7 +235,8 @@ start)
         fi
     fi
     # 주행·맵핑은 젯슨 데스크톱의 무거운 프로그램 (VS Code·크롬·RViz) 을 먼저 닫는다 — CPU 를 주행에 (2026-11-12)
-    if [ "$what" = race ] || [ "$what" = mapping ] || [ "$what" = pathrec ] || [ "$what" = trcbf ]; then
+    # ★ 12-03: 자동 끄기는 켰을 때만 (~/.mlcs_auto_quiet 있으면). 기본 끔 — 제어판 체크 / remote.sh autoquiet on|off
+    if [ -e "$HOME/.mlcs_auto_quiet" ] && { [ "$what" = race ] || [ "$what" = mapping ] || [ "$what" = pathrec ] || [ "$what" = trcbf ]; }; then
         "$ROOT/drive.sh" quiet 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tail -2
     fi
     echo "$what" > "$MODE_FILE"
@@ -241,6 +248,13 @@ start)
     ln -sfn "$SCREEN_LOG" "$HOME/mlcs_data/logs/panel_last.log"
     tmux new -d -s race "cd '$ROOT' && script -q -f -e -c \"$cmd\" '$SCREEN_LOG'; echo \"[종료 코드 \$?]\" | tee -a '$SCREEN_LOG'; echo ended > '$MODE_FILE'; echo; echo '[끝남 — 노트북 제어판에서 새로 시작할 수 있습니다]'; exec bash -l"
     echo "✓ 시작: $what"
+    ;;
+autoquiet)
+    case "${2:-}" in
+        on)  touch "$HOME/.mlcs_auto_quiet"; echo "✓ 주행 시작 때 VS Code·크롬 자동 끄기: 켬" ;;
+        off) rm -f "$HOME/.mlcs_auto_quiet"; echo "✓ 주행 시작 때 VS Code·크롬 자동 끄기: 끔" ;;
+        *)   [ -e "$HOME/.mlcs_auto_quiet" ] && echo "켬" || echo "끔" ;;
+    esac
     ;;
 quiet)
     "$ROOT/drive.sh" quiet 2>&1 | sed 's/\x1b\[[0-9;]*m//g'
