@@ -20,7 +20,8 @@ sys.path.insert(0, PKG)
 from trcbf_ros.core import qp  # noqa: E402
 from trcbf_ros.core.controller import Config, TrcbfController, load_config  # noqa: E402
 from trcbf_ros.core.ekf import MeasurementSource, PoseEKF, meas_cov  # noqa: E402
-from trcbf_ros.core.filter import CONE_FORWARD, CONE_REVERSE, CONE_STOP, H_OBS, Obstacle, SafetyFilter  # noqa: E402
+from trcbf_ros.core.filter import (CONE_FORWARD, CONE_REVERSE, CONE_STOP, H_OBS, SOCP_METHODS, Obstacle,  # noqa: E402
+                                   SafetyFilter)
 from trcbf_ros.core.margin import UpdateMargin, chi2_cdf, chi2_ppf, norm_ppf  # noqa: E402
 from trcbf_ros.core.model import (disc_map, lift, omega_to_steer, p_dot, p_dot_any, rear_to_point,  # noqa: E402
                                   state_to_rear, unlift, x_dot, x_dot_any)
@@ -330,13 +331,14 @@ def test_deadband_input_set():
 
 def test_every_filter_satisfies_its_constraints():
     """The returned u lies in the chosen cone (or is the deadband's stop) and satisfies the method's own obstacle
-    constraints (mrcbf, cccbf: their second-order cones; skipped without cvxpy), without and with the deadband."""
+    constraints (mrcbf, cccbf, cccbf_eta: their second-order cones; skipped without cvxpy), without and with the
+    deadband."""
     import importlib.util
     methods = ['nominal', 'trcbf', 'ball']
     if importlib.util.find_spec('cvxpy') is not None:
-        methods += ['mrcbf', 'cccbf']
+        methods += ['mrcbf', 'cccbf', 'cccbf_eta']
     else:
-        print('  (mrcbf, cccbf skipped: cvxpy not installed)')
+        print('  (mrcbf, cccbf, cccbf_eta skipped: cvxpy not installed)')
     from trcbf_ros.core.socp import soc_slack
     rng = np.random.default_rng(18)
     obs = [Obstacle(0.0, 0.0, 0.47), Obstacle(0.9, 0.6, 0.47)]
@@ -345,7 +347,7 @@ def test_every_filter_satisfies_its_constraints():
         f = SafetyFilter(obs, meth, 0.2, 0.33, 3.0, ETA3, 0.0, 1.0, 0.38, w_omega=0.1,
                          reverse=True, v_rev=0.5, v_dead=vd, gamma=0.99)
         n_ok = 0
-        for _ in range(40 if meth in ('mrcbf', 'cccbf') else 200):
+        for _ in range(40 if meth in SOCP_METHODS else 200):
             x = np.array([rng.uniform(-1.6, -0.5), rng.uniform(-0.8, 0.8), rng.uniform(-0.8, 0.8)])
             P = rand_spd(rng, scale=0.03)
             u_des = np.array([rng.uniform(0.2, 1.0), rng.uniform(-1, 1)])
@@ -360,7 +362,7 @@ def test_every_filter_satisfies_its_constraints():
                 A_in, b_in = f.input_rows(lo, hi, res.cone == CONE_FORWARD)
                 assert np.all(np.array(A_in) @ res.u >= np.array(b_in) - 1e-7), (meth, res.u)
                 assert abs(res.u[0]) >= vd - 1e-7, (meth, res.u)
-            if meth in ('mrcbf', 'cccbf'):
+            if meth in SOCP_METHODS:
                 assert np.all(soc_slack(f.soc_rows(x, P), res.u) >= -1e-5), meth
             else:
                 rows = {'nominal': lambda: f.nominal_rows(x),
@@ -711,7 +713,7 @@ def test_closed_loop_blocked_path_with_reverse():
     if importlib.util.find_spec('cvxpy') is None:
         print('  (mrcbf skipped: cvxpy not installed)')
         return
-    for meth in ('mrcbf', 'cccbf'):               # the yaml settings, deadband included
+    for meth in SOCP_METHODS:                     # the yaml settings, deadband included
         rows = simulate(replace(base, method=meth), path, 0, 6.0, process_noise=False)
         s = summarize(rows, len(base.obs_s))
         g = np.array([[r['gt_x'], r['gt_y']] for r in rows])
@@ -793,6 +795,27 @@ def test_cccbf_chance_level():
     xs = rng.multivariate_normal(x, P, size=20000)
     frac = np.mean([_cc_phi(xi, u, ob, k, d) >= 0.0 for xi in xs])
     assert abs(frac - gamma) < 0.01, frac
+
+
+def test_cccbf_eta_uses_the_trcbf_radius():
+    """cccbf_eta: the CC-CBF rows with z = sqrt(eta), TRCBF's ellipsoid radius (2.80 at gamma 0.95, 3 dof), so its
+    cone is cccbf's cone scaled by sqrt(eta) / z_gamma; cccbf keeps z_gamma = Phi^-1(gamma)."""
+    import importlib.util
+    if importlib.util.find_spec('cvxpy') is None:
+        print('  (cccbf_eta skipped: cvxpy not installed)')
+        return
+    eta = chi2_ppf(3, 0.95)
+    obs = [Obstacle(0.0, 0.0, 0.44)]
+    cc = SafetyFilter(obs, 'cccbf', 0.2, 0.33, 2.0, eta, 0.0, 1.0, 0.38, gamma=0.95)
+    ce = SafetyFilter(obs, 'cccbf_eta', 0.2, 0.33, 2.0, eta, 0.0, 1.0, 0.38, gamma=0.95)
+    assert abs(cc.z - norm_ppf(0.95)) < 1e-12
+    assert abs(ce.z - math.sqrt(eta)) < 1e-12 and abs(ce.z - 2.7955) < 1e-3
+    x, P = np.array([0.9, -0.3, 2.6]), np.diag([1e-3, 1e-3, 3e-3])
+    (C1, d1, e1, f1), = cc.soc_rows(x, P)
+    (C2, d2, e2, f2), = ce.soc_rows(x, P)
+    s = ce.z / cc.z
+    assert np.allclose(C2, s * C1) and np.allclose(d2, s * d1) and np.allclose(e2, e1) and np.allclose(f2, f1)
+    Config(method='cccbf_eta').validate()
 
 
 # ── 상태 (x, y, cos θ, sin θ) 와 원 두 개 (12-02) ───────────────────────

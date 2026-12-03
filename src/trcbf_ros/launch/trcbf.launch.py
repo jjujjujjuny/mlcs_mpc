@@ -2,7 +2,7 @@
 """
 trcbf.launch.py — TRCBF 실차 실험 (mocap 정답 + 주입 noise).
 
-  ros2 launch trcbf_ros trcbf.launch.py [method:=trcbf|nominal|none|ball|mrcbf|cccbf] [margin:=false]
+  ros2 launch trcbf_ros trcbf.launch.py [method:=trcbf|nominal|none|ball|mrcbf|cccbf|cccbf_eta] [margin:=false]
                                         [noise:=iso|aniso] [seed:=0] [tag:=S1] [max_time:=60] [bench:=true]
                                         [v_dead:=0] [qv:=false]
 
@@ -74,7 +74,7 @@ def generate_launch_description():
     # 빈 문자열 = trcbf.yaml 값을 따른다 (stanley.launch.py 와 같은 규칙)
     args = [
         DeclareLaunchArgument('method', default_value='',
-                              description='none | nominal | trcbf | ball | mrcbf | cccbf (mrcbf, cccbf: pip install cvxpy clarabel)'),
+                              description='none | nominal | trcbf | ball | mrcbf | cccbf | cccbf_eta (the last three: pip install cvxpy clarabel)'),
         DeclareLaunchArgument('w_omega', default_value='', description='steering cost weight'),
         DeclareLaunchArgument('reverse', default_value='', description='true: 후진 허용'),
         DeclareLaunchArgument('gamma', default_value='', description='confidence level (0.99 → η 11.34)'),
