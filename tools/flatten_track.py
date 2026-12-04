@@ -9,7 +9,7 @@ x0,y0=c['x'],c['y']
 # 호 길이 매개변수 t∈[0,2π)
 seg=np.hypot(np.diff(np.r_[x0,x0[0]]),np.diff(np.r_[y0,y0[0]])); L=seg.sum()
 t0=2*np.pi*np.r_[0,np.cumsum(seg)[:-1]]/L
-K=12
+K=int(sys.argv[sys.argv.index('--K')+1]) if '--K' in sys.argv else 12   # ★ 12-04 --K N: Fourier 차수 (기본 12)
 def basis(t):
     k=np.arange(1,K+1)
     return np.cos(np.outer(t,k)),np.sin(np.outer(t,k))
@@ -73,6 +73,16 @@ for _i, _a in enumerate(_args):
             break
     _m = ((_s0 >= _v[0]) & (_s0 <= _v[1])) if _v[0] <= _v[1] else ((_s0 >= _v[0]) | (_s0 <= _v[1]))
     KLIM = np.where(_m, min(_v[2] if len(_v) > 2 else 0.08, KMAX), KLIM)
+# ★ 12-04 --kband S0 S1 KLO KHI (여러 번): 시작 모양 s ∈ [S0, S1] (S0 > S1 이면 감김) 의 곡률을 [KLO, KHI] 안으로 (벌점).
+#   megalab_wide3: 직선 끝 S 자 (κ −0.41 ↔ +0.27) 를 부호 바뀜 없이 0 ≤ κ ≤ 작은 값으로. --straight 와 달리 아래·위 한계를 따로 준다
+KLO = np.full(M, -np.inf); KHI = np.full(M, np.inf)
+for _i, _a in enumerate(_args):
+    if _a != '--kband':
+        continue
+    _v = [float(_b) for _b in _args[_i + 1:_i + 5]]
+    _m = ((_s0 >= _v[0]) & (_s0 <= _v[1])) if _v[0] <= _v[1] else ((_s0 >= _v[0]) | (_s0 <= _v[1]))
+    KLO = np.where(_m, _v[2], KLO); KHI = np.where(_m, _v[3], KHI)
+_KB = np.isfinite(KLO) | np.isfinite(KHI)
 XS, YS = X0.copy(), Y0.copy()          # 끌기 전 (그림용)
 X0 = X0 + _DX; Y0 = Y0 + _DY
 def signed_in(X, Y):
@@ -85,6 +95,8 @@ def f(p):
     X,Y,kap,sp=curve(p)
     dev=np.mean((X-X0)**2+(Y-Y0)**2)
     kp=np.mean(np.maximum(np.abs(kap)-KLIM,0)**2)
+    if _KB.any():
+        kp=kp+np.mean(np.maximum(KLO-kap,0)**2+np.maximum(kap-KHI,0)**2)
     bx=np.mean(np.maximum(MLIM-signed_in(X,Y),0)**2)
     spd=np.var(sp/sp.mean())
     return dev+300*kp+3000*bx+0.01*spd
@@ -155,6 +167,19 @@ if '--prep' in sys.argv:
                 wr = np.where(_m, np.minimum(wr, _w), wr)
             else:
                 wl = np.where(_m, np.minimum(wl, _w), wl)
+    # ★ 12-04 --wramp D: 벽이 좁아지는 곳 앞 (진행 방향 s 증가) D m 에 걸쳐 코사인으로 미리 좁힌다 (넓히기는 그대로 — 벽은 줄기만 한다).
+    #   megalab_wide3: wide2 는 --wright-max 때문에 코너 입구에서 오른쪽 벽이 0.4 m 만에 0.50 → 0.30 (계단) 이었다
+    if '--wramp' in sys.argv:
+        D = float(sys.argv[sys.argv.index('--wramp') + 1])
+        ds = SS[1] - SS[0]; nr = int(round(D / ds))
+        g = 0.5 * (1 - np.cos(np.pi * np.arange(1, nr + 1) / nr))      # 0 → 1 (앞쪽 좁은 점에서 멀수록 1)
+        def ramp(w):
+            out = w.copy()
+            for j in range(len(w)):
+                wk = w[(j + np.arange(1, nr + 1)) % len(w)]
+                out[j] = min(w[j], (wk + (WMAX - wk) * g).min())
+            return out
+        wl, wr = ramp(wl), ramp(wr)
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     os.makedirs(os.path.join(root, 'lab_map/data/tracks', name), exist_ok=True)
     out = os.path.join(root, 'lab_map/data/tracks', name, f'prep_{name}.csv')
