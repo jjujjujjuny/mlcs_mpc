@@ -1183,8 +1183,9 @@ class Panel(QtWidgets.QWidget):
             names.append(os.path.basename(cur))
         for n in names:
             lab = f'HyperPM {n[:-4] if n.endswith(".npz") else n}'
-            if n == 'Jp_lobby.npz':
-                lab += ' (J′, 권장)'
+            lab += {'Jp_lobby.npz': ' (J′, 12-03 비교 기준)',
+                    'M_1203.npz': ' (전체 평균 최고)',
+                    'N_1204.npz': ' (고속, 12-03 실차 포함)'}.get(n, '')
             items.append((lab, self.HYPER_DIR + n))
         self.cb_model.blockSignals(True)
         self.cb_model.clear()
