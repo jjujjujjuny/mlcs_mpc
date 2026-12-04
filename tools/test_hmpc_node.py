@@ -40,7 +40,7 @@ import argparse, json, os, sys
 import numpy as np
 ap = argparse.ArgumentParser()
 ap.add_argument('--fd-in', type=int); ap.add_argument('--fd-out', type=int); ap.add_argument('--config')
-a = ap.parse_args(); N = json.loads(a.config)['N']
+a, _ = ap.parse_known_args(); N = json.loads(a.config)['N']   # --stats-csv 등은 무시
 os.write(a.fd_out, b'R')
 while True:
     buf = b''
@@ -134,7 +134,8 @@ class Harness:
         self.car = car
         Harness.live.append(self)
         args = [EXE, '--ros-args', '--params-file', CFG, '-p', f'repo_root:={ROOT}',
-                '-p', 'worker_log:=/tmp/mlcs_hmpc_test_worker.log']   # 12-03: 실주행 워커 로그 (링크) 에 섞이지 않게
+                '-p', 'worker_log:=/tmp/mlcs_hmpc_test_worker.log',   # 12-03: 실주행 워커 로그 (링크) 에 섞이지 않게
+                '-p', 'solve_stats_csv:=/tmp/mlcs_hmpc_test_solve_stats.csv']   # 12-04: 풀이 통계도 마찬가지
         for p in params:
             args += ['-p', p]
         e = dict(os.environ, **(env or {}))

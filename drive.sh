@@ -1278,18 +1278,30 @@ hmpc)
     _wtag=""; [ "$LOGDATA" = 1 ] && _wtag="${1:-hmpc}"
     _wdir="${MLCS_DATA:-$HOME/mlcs_data}/logs"; mkdir -p "$_wdir"
     WORKER_LOG="$_wdir/${RUN_STAMP}${_wtag:+_$_wtag}_worker.log"
+    SOLVE_STATS="$_wdir/${RUN_STAMP}${_wtag:+_$_wtag}_solve_stats.csv"
     _hm=""
     [ -n "${MLCS_HMPC_PARAMS:-}" ] && [ -r "$MLCS_HMPC_PARAMS" ] \
         && _hm="$(sed -n "s/^[[:space:]]*hyper_model:[[:space:]]*//p" "$MLCS_HMPC_PARAMS" | head -1 | tr -d "\"'")"
     {
-        echo "# 워커 로그 — 시작 $(date '+%Y-%m-%d %H:%M:%S')  태그 ${_wtag:-없음}  drive CSV ${_wtag:+drive_${RUN_STAMP}_$_wtag.csv}${_wtag:-없음 (기록 태그 비어 있음)}"
+        echo "# 워커 로그 — 시작 $(date '+%Y-%m-%d %H:%M:%S')  태그 ${_wtag:-없음}  drive CSV ${_wtag:+drive_${RUN_STAMP}_$_wtag.csv}$([ -z "$_wtag" ] && echo '없음 (기록 태그 비어 있음)')"
         if [ -n "$_hm" ]; then echo "# 모델 HyperPM $_hm"; else echo "# 모델 상수 (hmpc.yaml)"; fi
         _vm="${MLCS_HMPC_VMAX:-}"
         [ -z "$_vm" ] && [ -r "${MLCS_HMPC_PARAMS:-}" ] && _vm="$(sed -n 's/^[[:space:]]*v_max:[[:space:]]*\([0-9.]*\).*/\1/p' "$MLCS_HMPC_PARAMS" | head -1)"
         echo "# v_max ${_vm:-?}  트랙 $([ -n "${HT:-}" ] && basename "$(dirname "$HT")" || echo '? (hmpc.yaml 기본)')"
+        echo "# 풀이 통계 $(basename "$SOLVE_STATS")"
     } > "$WORKER_LOG"
     ln -sfn "$WORKER_LOG" /tmp/mlcs_hmpc_worker.log
     log "워커 로그: $WORKER_LOG"
+    # ★ 12-04 풀이 통계 (ocp_worker --stats-csv: 풀이마다 status·ms·n 슬랙 최대·스테이지 0/10/20/30 예측 s·n) 도
+    #   run 마다 ~/mlcs_data/logs/<시각>_<태그>_solve_stats.csv (워커 로그·drive CSV 와 같은 시각). /tmp 에만 두면
+    #   재부팅 때 지워진다 (12-03 분 잃음). hmpc_node 의 solve_stats_csv 기본값 /tmp/mlcs_hmpc_solve_stats.csv 를
+    #   이 파일로의 링크로 — 링크만 만들고 파일은 워커가 첫 줄 (열 이름) 부터 쓴다 (주석 헤더를 넣으면 워커가 열
+    #   이름이 다르다며 .old 로 치운다. 모델·v_max·트랙은 짝 워커 로그 헤더). 주행 하나는 수 MB 라 회전 없음.
+    #   예전 /tmp 일반 파일이 있으면 지우지 않고 .old 로.
+    [ -f /tmp/mlcs_hmpc_solve_stats.csv ] && [ ! -L /tmp/mlcs_hmpc_solve_stats.csv ] \
+        && mv -f /tmp/mlcs_hmpc_solve_stats.csv /tmp/mlcs_hmpc_solve_stats.csv.old
+    ln -sfn "$SOLVE_STATS" /tmp/mlcs_hmpc_solve_stats.csv
+    log "풀이 통계: $SOLVE_STATS"
     # hmpc_node·브릿지는 코어 4, 솔버 워커는 스스로 코어 5 (config/hmpc.yaml solver_core)
     taskset -c 4 ros2 launch mlcs_mpc hmpc.launch.py "${HM_ARGS[@]}" >"$(run_log hmpc)" 2>&1 &
     PIDS="$PIDS $!"

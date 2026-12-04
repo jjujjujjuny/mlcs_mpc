@@ -154,6 +154,9 @@ class HmpcNode(Node):
         d('worker_script', 'hypermpc/ocp_worker.py')
         d('worker_extra_args', [''])
         d('worker_log', '/tmp/mlcs_hmpc_worker.log')
+        # 풀이 통계 CSV (ocp_worker --stats-csv). 12-04: drive.sh 가 이 경로를 주행별 파일
+        # ~/mlcs_data/logs/<시각>_<태그>_solve_stats.csv 로의 링크로 만든다. 빈 값이면 끔
+        d('solve_stats_csv', '/tmp/mlcs_hmpc_solve_stats.csv')
         d('solver_core', 5)
         d('track_csv', 'lab_map/data/tracks/s_track/prep_s_track.csv')
         d('N', 80)
@@ -352,7 +355,8 @@ class HmpcNode(Node):
                         steer_plan_frac=float(gp('steer_plan_frac')), steer_plan_from=int(gp('steer_plan_from')),
                         hyper=rel(gp('hyper_model')) if gp('hyper_model') else '',
                         hyper_v_min=float(gp('hyper_v_min')), hyper_blend=float(gp('hyper_blend'))),
-            extra=[a for a in gp('worker_extra_args') if a], N=self.N)
+            extra=['--stats-csv', str(gp('solve_stats_csv'))] + [a for a in gp('worker_extra_args') if a],
+            N=self.N)
         self.log_file = open(gp('worker_log'), 'ab')
 
         self.lock = threading.RLock()
