@@ -29,7 +29,8 @@ launch 는 mlcs_mpc `track_viz` 에도 같은 `state_ref` 를 넘겨, RViz 의 �
 
 ### 2026-12-07 작성 — margin 켜고 끄기 (TRCBF)
 
-준비: `cd ~/mlcs_mpc && git pull` (브랜치 `trcbf`), 그다음
+준비: 젯슨의 `~/mlcs_mpc` (`main`) 에 지금까지처럼 `trcbf` 브랜치를 합친다
+(`git pull && git merge origin/trcbf`). 그다음
 `cd ~/f1tenth_ws && colcon build --symlink-install --packages-select trcbf_ros && source install/setup.bash`.
 
 margin (아래 "설정" 의 margin) 을 켜면 측정 update 순간에도 보장이 생긴다. 실차 맞춤 트윈에서 1.5 m/s 의 update break
