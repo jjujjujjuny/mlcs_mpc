@@ -22,6 +22,53 @@ launch 는 mlcs_mpc `track_viz` 에도 같은 `state_ref` 를 넘겨, RViz 의 �
 (mlcs_mpc `83fdb8b`). drive.sh 처럼 `wheel_odom` 도 띄우고 (이미 떠 있으면 건너뜀), `mocap.yaml` 의
 `vel_source: sensor` 는 자이로 r 을 거기서 받는다.
 
+## 실차 세션 (날짜별 지시)
+
+새 지시는 이 절의 맨 위에 쌓는다. 항목마다 무엇을 몇 번, 어떤 순서로 돌릴지만 적고, 설정의 뜻은 아래 "설정" 절에 있다.
+로그는 지금처럼 `data/runs/runs_<날짜>_trcbf.tar.gz` 로 올린다.
+
+### 2026-12-07 작성 — margin 켜고 끄기 (TRCBF)
+
+준비: `cd ~/mlcs_mpc && git pull` (브랜치 `trcbf`), 그다음
+`cd ~/f1tenth_ws && colcon build --symlink-install --packages-select trcbf_ros && source install/setup.bash`.
+
+margin (아래 "설정" 의 margin) 을 켜면 측정 update 순간에도 보장이 생긴다. 실차 맞춤 트윈에서 1.5 m/s 의 update break
+(update 직후 robust 값이 음수가 된 횟수) 가 80 run 에서 14 → 0, unsafe 는 둘 다 0 이었고, 대신 장애물과의 거리가
+약 2 배였다 (1.0 m/s 18 → 36 cm, 1.5 m/s 10 → 22 cm). 12-03 실차 1.5 m/s side030 에서는 margin 없이 update break 가 7 번 있었다.
+
+| tag | 설정 | 인자 |
+|---|---|---|
+| A0 | 1.0 m/s, margin 끔 | `v_ref:=1.0 lookahead:=0.83 k_alpha:=3` |
+| A1 | 1.0 m/s, margin 켬 | `v_ref:=1.0 lookahead:=0.83 k_alpha:=3 margin:=true` |
+| B0 | 1.5 m/s, margin 끔 | `v_ref:=1.5 lookahead:=0.99 k_alpha:=5` |
+| B1 | 1.5 m/s, margin 켬 | `v_ref:=1.5 lookahead:=0.99 k_alpha:=5 margin:=true` |
+
+장면 `scenario:=side030` 과 `scenario:=arc015` 에서 tag 마다 4 run, 모두 32 run. method 는 기본 (trcbf).
+
+1. 거치대에서 한 번: `./drive.sh trcbf bench:=true margin:=true`. 로그의 `c` 가 측정 사이에 1 → 2 로 오르고 `psi0` 가
+   찍히는지, json 의 `c_max` 가 2.0 인지 본다.
+2. 장면 하나씩, 같은 속도의 0 과 1 을 번갈아 돌린다 (A0, A1, A0, A1, …). 배터리·젯슨 상태가 시간에 따라 바뀌어도
+   두 설정에 고르게 나뉜다.
+3. 예) `./drive.sh trcbf scenario:=side030 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 margin:=true tag:=B1`
+
+주의: 제어판은 `v_ref`, `lookahead` 만 넘긴다. `margin:=true` 는 `./drive.sh trcbf` 명령에 직접 붙인다 (제어판에서 띄우면
+margin 은 꺼진 채다).
+
+### 2026-12-02 작성 — 실험 후보 4개 × 방법 (12-03 에 실행)
+
+기본 조합 C 에서 속도와 $k_\alpha$ 만 바꾼 4개. 시뮬레이션 (실차 맞춤 트윈, 저속 정지 포함) 에서 장애물이 경로 옆
+30·40 cm (`scenario:=side030`, `side040`) 일 때 골랐고, 같은 후보를 `method:=trcbf|mrcbf|cccbf|cccbf_eta` 로 돌려 비교한다.
+
+| 후보 | 인자 |
+|---|---|
+| 0.75 m/s, $k_\alpha$ 2 | `v_ref:=0.75 lookahead:=0.75 k_alpha:=2` |
+| 0.75 m/s, $k_\alpha$ 3 | `v_ref:=0.75 lookahead:=0.75 k_alpha:=3` |
+| 1.0 m/s, $k_\alpha$ 3 | `v_ref:=1.0 lookahead:=0.83 k_alpha:=3` |
+| 1.5 m/s, $k_\alpha$ 5 | `v_ref:=1.5 lookahead:=1.0 k_alpha:=5` |
+
+예) `./drive.sh trcbf scenario:=side030 method:=cccbf v_ref:=1.0 lookahead:=0.83 k_alpha:=3 tag:=c030`.
+1.5 m/s, $k_\alpha$ 5 는 30 cm 장면에서 시뮬레이션 20번 중 4–5번 필터가 멈췄다 (40 cm 는 20번 모두 통과).
+
 ## 파일
 
 | 파일 | 내용 |
@@ -114,6 +161,7 @@ python3 -m pip install --user cvxpy clarabel "numpy<2"
 
 실행할 때 `이름:=값` 으로 덮어쓸 수 있는 것: `method`, `w_omega`, `reverse`, `gamma`, `v_ref`,
 `lookahead`, `k_alpha`, `v_dead`, `qv`, `scenario`, `noise`, `seed`, `obs_lateral`, `max_time`, `tag`,
+`margin`, `margin_ref`, `margin_bound`, `meas_rate`,
 `state_ref` (비우면 `mocap.yaml` 의 `ref_point`). 나머지는 yaml 을 고친다.
 
 기본값은 조합 C (2026-12-01) 다. $k_\alpha$ 1, 후진, 0.75 m/s, `r_car` 0.32, 속도 비례 process noise
@@ -130,19 +178,7 @@ $Q(v)$, 속도 데드밴드를 쓴다. 11-30 실차 로그 (바퀴가 명령을 
 예) `./drive.sh trcbf scenario:=side1 v_dead:=0 qv:=false`. 제어판은 `v_ref`, `lookahead` 를 늘 직접 넘기므로
 제어판 값 (기본 0.75 / 0.75) 이 yaml 보다 앞선다.
 
-12-02 실험 후보 4개는 C 에서 속도와 $k_\alpha$ 만 바꾼 것이다. 시뮬레이션 (실차 맞춤 트윈, 저속 정지 포함) 에서
-장애물이 경로 옆 30·40 cm (`scenario:=side030`, `side040`) 일 때 골랐고, 같은 후보를 `method:=trcbf|mrcbf|cccbf|cccbf_eta` 로
-돌려 비교한다.
-
-| 후보 | 인자 |
-|---|---|
-| 0.75 m/s, $k_\alpha$ 2 | `v_ref:=0.75 lookahead:=0.75 k_alpha:=2` |
-| 0.75 m/s, $k_\alpha$ 3 | `v_ref:=0.75 lookahead:=0.75 k_alpha:=3` |
-| 1.0 m/s, $k_\alpha$ 3 | `v_ref:=1.0 lookahead:=0.83 k_alpha:=3` |
-| 1.5 m/s, $k_\alpha$ 5 | `v_ref:=1.5 lookahead:=1.0 k_alpha:=5` |
-
-예) `./drive.sh trcbf scenario:=side030 method:=cccbf v_ref:=1.0 lookahead:=0.83 k_alpha:=3 tag:=c030`.
-1.5 m/s, $k_\alpha$ 5 는 30 cm 장면에서 시뮬레이션 20번 중 4–5번 필터가 멈췄다 (40 cm 는 20번 모두 통과).
+실차 세션에서 쓰는 속도·$k_\alpha$ 조합은 위 "실차 세션" 의 날짜별 항목에 있다.
 
 CC-CBF 는 두 가지다. 둘 다 같은 `gamma` 를 쓰고, 오차를 덮는 여유만 다르다.
 
@@ -150,6 +186,23 @@ CC-CBF 는 두 가지다. 둘 다 같은 `gamma` 를 쓰고, 오차를 덮는 �
 |---|---|---|
 | `cccbf` | $z_\gamma=\Phi^{-1}(\gamma)=1.64$ | CBF 조건 하나가 매 순간 확률 $\gamma$ 로 성립 (원래 정의) |
 | `cccbf_eta` | $z=\sqrt{\eta_\gamma}=2.80$ | TRCBF 의 신뢰 타원 반지름과 같은 여유. 두 방법의 차이가 여유 크기 때문인지 가른다 |
+
+### margin (update margin, 12-07)
+
+측정 update 로 추정이 튀면 robust 값 $B$ 가 음수로 떨어질 수 있다. margin 을 켜면 측정 사이에 신뢰 타원을 $c(t)$ 배로
+키워, update 직전에 $B(\hat x, c_{\max}P)\ge0$ 이 되게 한다. 그러면 update 직후 $B\ge0$ 이 확률 $1-\varepsilon$ 이상으로
+성립한다 (v2 원고 Lemma 2, Corollary 2). TRCBF (`method:=trcbf`) 에만 있다.
+
+| 키 | 기본 | 뜻 |
+|---|---|---|
+| `margin` | false | true 면 $c$ 가 update 직후 1 에서 다음 update 직전 $c_{\max}$ 까지 선형으로 오른다 |
+| `margin_bound` | v7 | $c_{\max}$ 식. v7 = $(\eta_\gamma+\bar\eta)/\eta_\gamma$ = 2.0, v6 = 4.0 (예전 식, 비교용) |
+| `margin_ref` | exp | reset reference $\psi$: none · linear · compensated · exp. exp 는 $B\ge0$ 이면 $\psi$ 없음과 같고, update 로 $B<0$ 이 되면 다음 update 까지 0 으로 회복시킨다 |
+| `epsilon`, `kappa`, `rho` | 0.05, 1, 1 | update 1회당 위반 확률, Lemma 2 의 $\kappa_k$, $\rho_k$ 상한 (EKF 는 미리 모르므로 1) |
+
+exp 를 기본으로 둔 이유: compensated 는 거리 손해를 없애지만, 경계에 붙어 달리다 update 로 조금 밀리면 한 주기
+(0.1 s) 안에 물러나야 해서, 바퀴 지연이 있는 트윈에서 infeasible·unsafe 가 늘었다. 로그 열 `c`, `c_dot`, `psi{j}`,
+json 의 `c_max` 로 확인한다.
 
 12-03 실차에서 `cccbf` 는 TRCBF 보다 가까이 지나가는 대신 arc015 1.5 m/s 에서 안전 원에 들어갔다. `cccbf_eta` 는 그 비교용이다.
 로그 파일 이름에 method 가 들어가므로 두 CC-CBF run 이 이름으로 구분된다.
