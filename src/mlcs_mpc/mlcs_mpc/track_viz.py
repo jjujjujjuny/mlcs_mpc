@@ -37,11 +37,13 @@ track_viz — 트랙·차량·주행궤적을 RViz 로 시각화한다.
 import csv
 import math
 import os
+import time
 
 import numpy as np
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from rclpy.serialization import deserialize_message
 
 from .path_manager import PathManager
 from rclpy.qos import QoSProfile, DurabilityPolicy
@@ -93,6 +95,45 @@ def load_xy(path):
     return np.array(pts) if pts else None
 
 
+def load_prep(path):
+    """prep 형식 (머리줄에 x,y 열 — s,x,y,heading,…,track_width,w_left,w_right) 이면
+    (중심선, 왼쪽 경계, 오른쪽 경계) 를 돌려준다. 머리줄에 x·y 가 없으면 None.
+    ★ load_xy 는 첫 열이 정수가 아니면 (열0, 열1) 을 읽어서 prep 은 (s, x) 를 그렸다 (12-03).
+    경계 = 중심 ± 폭 × 왼쪽 법선 (-sin h, cos h). 폭은 w_left/w_right, 없으면 track_width/2.
+    heading 열이 없으면 중심선 차분으로."""
+    with open(path) as f:
+        rows = [r for r in csv.reader(f) if r and not r[0].strip().startswith('#')]
+    if not rows:
+        return None
+    head = [c.strip() for c in rows[0]]
+    if 'x' not in head or 'y' not in head:
+        return None
+    col = {c: i for i, c in enumerate(head)}
+    data = []
+    for r in rows[1:]:
+        try:
+            data.append([float(v) for v in r[:len(head)]])
+        except ValueError:
+            continue
+    if not data:
+        return None
+    a = np.array(data)
+    c = a[:, [col['x'], col['y']]]
+    if 'heading' in col:
+        h = a[:, col['heading']]
+    else:
+        d = np.gradient(c, axis=0)
+        h = np.arctan2(d[:, 1], d[:, 0])
+    if 'w_left' in col and 'w_right' in col:
+        wl, wr = a[:, col['w_left']], a[:, col['w_right']]
+    elif 'track_width' in col:
+        wl = wr = a[:, col['track_width']] / 2.0
+    else:
+        return c, None, None
+    n = np.stack([-np.sin(h), np.cos(h)], axis=1)
+    return c, c + n * wl[:, None], c - n * wr[:, None]
+
+
 def rgba(r, g, b, a=1.0):
     c = ColorRGBA()
     c.r, c.g, c.b, c.a = float(r), float(g), float(b), float(a)
@@ -126,8 +167,13 @@ class TrackViz(Node):
         self.declare_parameter('margin', 0.5)
         self.declare_parameter('lookahead', 0.7)
         self.declare_parameter('max_speed', 3.0)
-        # 주행 궤적
+        # 주행 궤적 (0 = 안 그림)
         self.declare_parameter('trail_len', 2000)
+        # 차·자취를 그리는 최대 횟수 [Hz]. 0 = /mpc/state 마다 (예전 그대로).
+        # hmpc 에서는 10 — mocap /mpc/state 는 수백 Hz 라 매번 그리면 파이썬 CPU 를 먹는다 (12-03)
+        self.declare_parameter('max_rate', 0.0)
+        # false 면 /mpc/state 를 구독하지 않는다 — 트랙 (경계·중심선) 만. hmpc 에서 젯슨 CPU 를 안 쓰려고 (12-03)
+        self.declare_parameter('draw_car', True)
 
         gp = lambda n: self.get_parameter(n).value
         self.frame = gp('frame')
@@ -141,6 +187,9 @@ class TrackViz(Node):
         self.get_logger().info(f'/mpc/state 기준점 {self.state_ref} → 차·자취는 뒤축 기준으로 그린다 (wheelbase {self.L})')
         self.trail_len = int(gp('trail_len'))
         self.trail = []
+        mr = float(gp('max_rate'))
+        self.min_dt = 1.0 / mr if mr > 0 else 0.0
+        self.last_draw = -1e9
 
         # ── 트랙 로드 ────────────────────────────────────────────────
         tdir = os.path.expanduser(gp('track_dir'))
@@ -160,7 +209,13 @@ class TrackViz(Node):
         if wp:
             wp = PathManager.resolve(wp)
         if self.center is None and wp and os.path.isfile(wp):
-            self.center = load_xy(wp)
+            prep = load_prep(wp)
+            if prep is not None:
+                self.center = prep[0]
+                if self.left is None and prep[1] is not None:
+                    self.left, self.right = prep[1], prep[2]
+            else:
+                self.center = load_xy(wp)
 
         if self.center is None:
             self.get_logger().error(
@@ -183,7 +238,14 @@ class TrackViz(Node):
         self.pub_car = self.create_publisher(MarkerArray, '/viz/car', 10)
         self.pub_trail = self.create_publisher(Path, '/viz/trail', 10)
 
-        self.create_subscription(Odometry, '/mpc/state', self._state_cb, 10)
+        if not gp('draw_car'):
+            self.get_logger().info('draw_car=false — 트랙만 (/viz/car 안 냄)')
+        elif self.min_dt > 0.0:
+            # ★ 바이트로 받고 그릴 때만 푼다. mocap /mpc/state 200 Hz 를 매번 Odometry 로 풀면 그리기를
+            #   10 Hz 로 줄여도 파이썬이 코어 하나의 29 % 를 먹었다 (12-03 젯슨 실측)
+            self.create_subscription(Odometry, '/mpc/state', self._state_raw_cb, 10, raw=True)
+        else:
+            self.create_subscription(Odometry, '/mpc/state', self._state_cb, 10)
 
         # 트랙은 한 번만 그리면 되지만, RViz 재시작 대비로 몇 초마다 다시 낸다
         self._publish_static()
@@ -279,6 +341,13 @@ class TrackViz(Node):
         self.pub_static.publish(arr)
 
     # ────────────────────────────────────────────────────────────────
+    def _state_raw_cb(self, data):
+        now = time.monotonic()
+        if now - self.last_draw < self.min_dt:
+            return
+        self.last_draw = now
+        self._state_cb(deserialize_message(data, Odometry))
+
     def _state_cb(self, msg: Odometry):
         p = msg.pose.pose
         q = p.orientation
@@ -334,6 +403,8 @@ class TrackViz(Node):
         self.pub_car.publish(arr)
 
         # ── 주행 자취 ───────────────────────────────────────────────
+        if self.trail_len <= 0:
+            return
         self.trail.append((x, y))
         if len(self.trail) > self.trail_len:
             self.trail.pop(0)

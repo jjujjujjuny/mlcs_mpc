@@ -102,7 +102,32 @@ def slack_n_max(solver, N, cfg):
         return -1.0
 
 
+class _Stamped:
+    """줄 앞에 벽시계 시각 (HH:MM:SS.mmm) 을 붙인다 (12-03: run 별 워커 로그를 drive CSV 와 맞추려고).
+    파이썬 print·traceback 만 해당. acados C 출력은 그대로."""
+
+    def __init__(self, f):
+        self.f, self.bol = f, True
+
+    def write(self, t):
+        out = []
+        for line in t.splitlines(True):
+            if self.bol:
+                now = time.time()
+                out.append(time.strftime('%H:%M:%S', time.localtime(now)) + f'.{int(now % 1 * 1000):03d} ')
+            out.append(line)
+            self.bol = line.endswith('\n')
+        return self.f.write(''.join(out))
+
+    def flush(self):
+        self.f.flush()
+
+    def __getattr__(self, k):
+        return getattr(self.f, k)
+
+
 def main():
+    sys.stdout, sys.stderr = _Stamped(sys.stdout), _Stamped(sys.stderr)
     ap = argparse.ArgumentParser()
     ap.add_argument('--fd-in', type=int, required=True)
     ap.add_argument('--fd-out', type=int, required=True)
@@ -153,6 +178,8 @@ def main():
         hyper = HyperStage(c['hyper'], N, c['dt'], params, v_min=float(c.get('hyper_v_min', 0.0)),
                            blend=float(c.get('hyper_blend', 0.0)))
         print(f'HyperPM {c["hyper"]} (v_min {hyper.v_min}, blend {hyper.blend})', flush=True)
+    else:
+        print('동역학: 상수 파라미터 (hmpc.yaml)', flush=True)
     n_hyper, a_sum, ms_hyper = 0, 0.0, 0.0
     lbu = np.array([cfg['min_ws_ref'], -c['max_steer']])
     ubu = np.array([c['v_max'], c['max_steer']])
@@ -268,10 +295,10 @@ def main():
         if hyper is not None:
             th = time.perf_counter()
             hyper.observe(t_req, x)
-            P_k, a = hyper.stage_params(t_req, x)
+            P_k, used = hyper.stage_params(t_req, x)   # ★ 12-03: 예전엔 a 로 받아 명령줄 인자 a 를 덮어써 첫 응답에서 워커가 죽었다
             ms_hyper += (time.perf_counter() - th) * 1000
             n_hyper += 1
-            a_sum += a
+            a_sum += used
             if n_hyper % 300 == 0:
                 print(f'HyperPM 300회: 평균 {ms_hyper / 300:.2f} ms, 쓴 비율 {a_sum / 300:.2f}', flush=True)
                 ms_hyper, a_sum = 0.0, 0.0

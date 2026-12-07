@@ -154,7 +154,9 @@ def setup_font():
     return None
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BOUNDARY = os.path.join(REPO, 'lab_map/data/boundary/map_boundary_data.json')
+# ★ 12-01: 기본 경계 = 수동 주행으로 잰 mocap 범위 (tools/mocap_coverage.py, 앞축 중심 기준, 21.9 m²).
+#   예전 기본값 map_boundary_data.json 은 실제와 달랐다 (오른쪽 위 대각선은 더 넓게, 오른쪽은 좁게). 예전 것은 --boundary 로
+BOUNDARY = os.path.join(REPO, 'lab_map/data/boundary/mocap_20261201.json')
 WAYPOINTS = os.path.join(REPO, 'src/mlcs_mpc/waypoints')
 OUTDIR = os.path.join(REPO, 'lab_map/data/tracks')
 

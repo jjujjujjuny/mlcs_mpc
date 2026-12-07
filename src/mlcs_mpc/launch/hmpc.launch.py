@@ -53,6 +53,15 @@ def generate_launch_description():
                               output='screen', prefix='taskset -c 0-3',
                               parameters=[{'map_yaml': LaunchConfiguration('map_yaml').perform(context),
                                            'track_csv': track}]))
+        if track:
+            # 12-03: RViz 에 트랙 좌우 경계 (/track/left_bound·right_bound). prep csv 의 w_left/w_right
+            #   (없으면 track_width/2) 로 그린다. 런치 전체가 코어 4 (hmpc_node) 에 뜨므로 코어 0-3·nice 19.
+            #   ★ 차 (/viz/car) 는 안 그린다 (draw_car false): /mpc/state 200 Hz 를 파이썬으로 받기만 해도
+            #     그리기를 10 Hz 로 줄였을 때 코어 하나의 22 % (젯슨 실측). 경계만이면 5 초마다 한 번
+            nodes.append(Node(package='mlcs_mpc', executable='track_viz', name='track_viz',
+                              output='screen', prefix='taskset -c 0-3 nice -n 19',
+                              parameters=[{'waypoint_file': track, 'show_safety': False,
+                                           'draw_car': False, 'trail_len': 0}]))
         return nodes + [
             Node(package='mlcs_mpc', executable='hmpc_node', name='hmpc_node',
                  output='screen',

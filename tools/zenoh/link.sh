@@ -54,6 +54,8 @@ trap 'exit 130' INT TERM HUP
 ) >>"$LOGD/mlcs_tunnel.log" 2>&1 &
 LOOP=$!
 
-"$ZB" -c "$HERE/laptop.json5" -e "tcp/127.0.0.1:$LPORT" >"$LOGD/mlcs_laptop_bridge.log" 2>&1 &
+# 이어 쓴다 — 덮어쓰면 제어판 브리지가 왜 죽었는지를 다음 car.sh rviz 가 지워 버린다 (12-03)
+echo "=== $(date '+%F %T') link.sh $HOST (pid $$) ===" >>"$LOGD/mlcs_laptop_bridge.log"
+"$ZB" -c "$HERE/laptop.json5" -e "tcp/127.0.0.1:$LPORT" >>"$LOGD/mlcs_laptop_bridge.log" 2>&1 &
 BP=$!
 wait "$BP"

@@ -321,6 +321,7 @@ start_data_logger () {
     #   MLCS_SPEED 로 이미 세 번 겪은 함정이다 — 인자 자체를 빼야 한다.
     local DL_ARGS=(-p output_dir:="$DATA_DIR")
     [ -n "$tag" ] && DL_ARGS+=(-p tag:="$tag")
+    [ -n "${RUN_STAMP:-}" ] && DL_ARGS+=(-p stamp:="$RUN_STAMP")    # hmpc: 워커 로그와 같은 시각
     ros2 run mlcs_mpc data_logger --ros-args "${DL_ARGS[@]}" \
         >/tmp/mlcs_datalog.log 2>&1 &
     PIDS="$PIDS $!"
@@ -1270,6 +1271,37 @@ hmpc)
         log "속도 상한: ${GRN}${MLCS_HMPC_VMAX} m/s${RST} (MLCS_HMPC_VMAX)"
         HM_ARGS+=(v_max:="$MLCS_HMPC_VMAX")
     fi
+    # ★ 12-03 워커 로그를 run 마다 따로: ~/mlcs_data/logs/<시각>_<태그>_worker.log (drive_<시각>_<태그>.csv 와 짝).
+    #   /tmp/mlcs_hmpc_worker.log 는 이 파일을 가리키는 링크 (hmpc_node 가 이 경로를 append 로 연다, 제어판 로그 탭 tail -F).
+    #   첫 줄에 모델 (HyperPM <npz> / 상수). 워커는 줄마다 시각을 붙인다 (ocp_worker._Stamped).
+    RUN_STAMP="$(date +%Y%m%d_%H%M%S)"
+    _wtag=""; [ "$LOGDATA" = 1 ] && _wtag="${1:-hmpc}"
+    _wdir="${MLCS_DATA:-$HOME/mlcs_data}/logs"; mkdir -p "$_wdir"
+    WORKER_LOG="$_wdir/${RUN_STAMP}${_wtag:+_$_wtag}_worker.log"
+    SOLVE_STATS="$_wdir/${RUN_STAMP}${_wtag:+_$_wtag}_solve_stats.csv"
+    _hm=""
+    [ -n "${MLCS_HMPC_PARAMS:-}" ] && [ -r "$MLCS_HMPC_PARAMS" ] \
+        && _hm="$(sed -n "s/^[[:space:]]*hyper_model:[[:space:]]*//p" "$MLCS_HMPC_PARAMS" | head -1 | tr -d "\"'")"
+    {
+        echo "# 워커 로그 — 시작 $(date '+%Y-%m-%d %H:%M:%S')  태그 ${_wtag:-없음}  drive CSV ${_wtag:+drive_${RUN_STAMP}_$_wtag.csv}$([ -z "$_wtag" ] && echo '없음 (기록 태그 비어 있음)')"
+        if [ -n "$_hm" ]; then echo "# 모델 HyperPM $_hm"; else echo "# 모델 상수 (hmpc.yaml)"; fi
+        _vm="${MLCS_HMPC_VMAX:-}"
+        [ -z "$_vm" ] && [ -r "${MLCS_HMPC_PARAMS:-}" ] && _vm="$(sed -n 's/^[[:space:]]*v_max:[[:space:]]*\([0-9.]*\).*/\1/p' "$MLCS_HMPC_PARAMS" | head -1)"
+        echo "# v_max ${_vm:-?}  트랙 $([ -n "${HT:-}" ] && basename "$(dirname "$HT")" || echo '? (hmpc.yaml 기본)')"
+        echo "# 풀이 통계 $(basename "$SOLVE_STATS")"
+    } > "$WORKER_LOG"
+    ln -sfn "$WORKER_LOG" /tmp/mlcs_hmpc_worker.log
+    log "워커 로그: $WORKER_LOG"
+    # ★ 12-04 풀이 통계 (ocp_worker --stats-csv: 풀이마다 status·ms·n 슬랙 최대·스테이지 0/10/20/30 예측 s·n) 도
+    #   run 마다 ~/mlcs_data/logs/<시각>_<태그>_solve_stats.csv (워커 로그·drive CSV 와 같은 시각). /tmp 에만 두면
+    #   재부팅 때 지워진다 (12-03 분 잃음). hmpc_node 의 solve_stats_csv 기본값 /tmp/mlcs_hmpc_solve_stats.csv 를
+    #   이 파일로의 링크로 — 링크만 만들고 파일은 워커가 첫 줄 (열 이름) 부터 쓴다 (주석 헤더를 넣으면 워커가 열
+    #   이름이 다르다며 .old 로 치운다. 모델·v_max·트랙은 짝 워커 로그 헤더). 주행 하나는 수 MB 라 회전 없음.
+    #   예전 /tmp 일반 파일이 있으면 지우지 않고 .old 로.
+    [ -f /tmp/mlcs_hmpc_solve_stats.csv ] && [ ! -L /tmp/mlcs_hmpc_solve_stats.csv ] \
+        && mv -f /tmp/mlcs_hmpc_solve_stats.csv /tmp/mlcs_hmpc_solve_stats.csv.old
+    ln -sfn "$SOLVE_STATS" /tmp/mlcs_hmpc_solve_stats.csv
+    log "풀이 통계: $SOLVE_STATS"
     # hmpc_node·브릿지는 코어 4, 솔버 워커는 스스로 코어 5 (config/hmpc.yaml solver_core)
     taskset -c 4 ros2 launch mlcs_mpc hmpc.launch.py "${HM_ARGS[@]}" >"$(run_log hmpc)" 2>&1 &
     PIDS="$PIDS $!"
@@ -1359,6 +1391,15 @@ pathrec)
     wait_for_state
     PR_LOG="$(run_log pathrec)"
     python3 "$SCRIPT_DIR/tools/path_recorder.py" >"$PR_LOG" 2>&1 &
+    PIDS="$PIDS $!"
+    # ★ 12-01: 100 Hz 주행 로그도 같이 (시각·위치·바퀴 속도) — mocap 이 끊긴 순간·위치를 찾아 mocap 범위를 잰다
+    #   (path_recorder 는 5 cm 마다 위치만 남겨 끊김을 못 본다). start_data_logger 는 check_state 실패 시 끝내 버려 직접 띄운다
+    mkdir -p "${MLCS_DATA:-$HOME/mlcs_data}"
+    ros2 run mlcs_mpc data_logger --ros-args -p output_dir:="${MLCS_DATA:-$HOME/mlcs_data}" -p tag:=pathrec \
+        >/tmp/mlcs_datalog.log 2>&1 &
+    PIDS="$PIDS $!"
+    # mocap_bridge 로그 (/tmp/mlcs_mocap.log, 다음 실행이 덮어쓴다) 를 남긴다 — '불량·버림' 시각
+    ( tail -n +1 -F /tmp/mlcs_mocap.log 2>/dev/null > "$(run_log mocapbridge)" ) &
     PIDS="$PIDS $!"
     sleep 1
     log "경로 기록 주행 — ${GRN}X = 기록 시작, Y = 정지·저장${RST} (src/mlcs_mpc/waypoints/path_<시각>.csv)"

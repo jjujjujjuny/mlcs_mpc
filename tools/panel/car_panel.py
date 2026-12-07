@@ -13,10 +13,12 @@
   노트북 연결이 끊겨도 주행은 계속된다 (사용자 결정). 여기서 보내는 것은
   실행/정지/설정 명령과 '출발'(/mpc/go, 조이스틱 B 와 같음)뿐이다.
 """
+import math
 import os
 import re
 import signal
 import subprocess
+import shutil
 import sys
 import threading
 import time
@@ -156,6 +158,20 @@ def parse_usage(script, text):
 # ─────────────────────────────────────────────────────────────────────
 #  ROS — 브리지로 온 토픽을 받아 둔다 (rclpy 가 없으면 보기만 빠진다)
 # ─────────────────────────────────────────────────────────────────────
+# 차 상자 — track_viz.py 기본값과 같은 수치 (실측). /viz/car 를 노트북에서 그릴 때 쓴다
+CAR_WHEELBASE, CAR_LEN, CAR_WIDTH, CAR_REAR_OH = 0.33, 0.505, 0.27, 0.075
+
+
+def mocap_ref_point():
+    """/mpc/state 기준점 (src/mlcs_mpc/config/mocap.yaml 의 ref_point, 11-26 부터 front). 못 읽으면 rear."""
+    try:
+        with open(os.path.join(ROOT, 'src', 'mlcs_mpc', 'config', 'mocap.yaml'), encoding='utf-8') as f:
+            m = re.search(r'^\s*ref_point:\s*[\'"]?(front|rear)', f.read(), re.M)
+        return m.group(1) if m else 'rear'
+    except OSError:
+        return 'rear'
+
+
 class RosLink:
     def __init__(self):
         self.ok = False
@@ -174,6 +190,9 @@ class RosLink:
         self.hstatus = ''
         self.hstatus_t = 0.0
         self.go_pub = None
+        self.car_pub = None
+        self.draw_car = False       # 12-03: hmpc 모드일 때만 노트북에서 /viz/car (set_draw_car)
+        self.car_ref = mocap_ref_point()
         try:
             import rclpy
             from geometry_msgs.msg import PoseStamped
@@ -199,6 +218,15 @@ class RosLink:
         except ImportError:
             self.err = 'vesc_msgs 없음 — 배터리 표시 꺼짐 (./car.sh panel 로 실행하면 빌드한다)'
         self.go_pub = n.create_publisher(Bool, '/mpc/go', 10)
+        # ★ 12-03: hmpc 모드의 차 (/viz/car) 는 노트북에서 그린다. 젯슨 track_viz 로 그리면 /mpc/state 200 Hz 를
+        #   파이썬으로 받는 것만으로 젯슨 코어 하나의 22~29 %. 여기는 브리지가 20 Hz 로 준다.
+        #   노트북 브리지는 /initialpose 만 젯슨으로 넘긴다 (laptop.json5) — /viz/car 는 노트북 안에만
+        try:
+            from visualization_msgs.msg import Marker, MarkerArray
+            self.Marker, self.MarkerArray = Marker, MarkerArray
+            self.car_pub = n.create_publisher(MarkerArray, '/viz/car', 10)
+        except ImportError:
+            pass
         self.ok = True
         threading.Thread(target=rclpy.spin, args=(n,), daemon=True).start()
 
@@ -217,6 +245,48 @@ class RosLink:
             v = m.twist.twist.linear
             self.speed = (v.x ** 2 + v.y ** 2) ** 0.5
             self.state_t = time.monotonic()
+        if self.draw_car and self.car_pub is not None:
+            self._car(m)
+
+    def set_draw_car(self, on):
+        """hmpc 모드일 때만 켠다 (TRCBF 는 젯슨 track_viz 가 /viz/car 를 낸다 — 겹치지 않게). 끌 때 지운다."""
+        if self.draw_car and not on and self.car_pub is not None:
+            mk = self.Marker()
+            mk.header.frame_id = 'map'
+            mk.action = self.Marker.DELETEALL
+            self.car_pub.publish(self.MarkerArray(markers=[mk]))
+        self.draw_car = on
+
+    def _car(self, m):
+        """track_viz.py _state_cb 와 같은 그림: 뒤축 중심 기준 상자 + 앞 방향 화살표."""
+        from geometry_msgs.msg import Point
+        p, q = m.pose.pose.position, m.pose.pose.orientation
+        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        x, y = p.x, p.y
+        if self.car_ref == 'front':         # 앞축 중심 → 뒤축 중심
+            x -= CAR_WHEELBASE * math.cos(yaw)
+            y -= CAR_WHEELBASE * math.sin(yaw)
+        off = CAR_LEN / 2.0 - CAR_REAR_OH
+        body = self.Marker()
+        body.header = m.header
+        body.header.frame_id = 'map'
+        body.ns, body.id, body.type, body.action = 'car', 0, self.Marker.CUBE, self.Marker.ADD
+        body.pose.position.x = x + math.cos(yaw) * off
+        body.pose.position.y = y + math.sin(yaw) * off
+        body.pose.position.z = 0.05
+        body.pose.orientation.z = math.sin(yaw / 2.0)
+        body.pose.orientation.w = math.cos(yaw / 2.0)
+        body.scale.x, body.scale.y, body.scale.z = CAR_LEN, CAR_WIDTH, 0.10
+        body.color.r, body.color.g, body.color.b, body.color.a = 0.2, 0.6, 1.0, 0.8
+        ar = self.Marker()
+        ar.header = body.header
+        ar.ns, ar.id, ar.type, ar.action = 'car', 1, self.Marker.ARROW, self.Marker.ADD
+        ar.scale.x, ar.scale.y, ar.scale.z = 0.04, 0.08, 0.08
+        ar.color.r, ar.color.g, ar.color.b, ar.color.a = 1.0, 0.3, 0.0, 1.0
+        ar.pose.orientation.w = 1.0
+        ar.points = [Point(x=x, y=y, z=0.12),
+                     Point(x=x + math.cos(yaw) * 0.35, y=y + math.sin(yaw) * 0.35, z=0.12)]
+        self.car_pub.publish(self.MarkerArray(markers=[body, ar]))
 
     def _solve(self, m):
         with self.lock:
@@ -334,10 +404,12 @@ class Panel(QtWidgets.QWidget):
         self.st_t = 0.0              # 그때 시각 (SSH 살아 있음 판단)
         self.ssh_fail = 0
         self.maps, self.tracks = [], []
+        self.hyper_models = []          # 젯슨 src/mlcs_mpc/config/hyper/*.npz (lists)
         self.yaml_loaded = False
         self.ssh = Ssh(host, self)
         self.ros = RosLink()
         self.bridge = None
+        self.bridge_try = 0.0       # 마지막으로 브리지를 띄우려 한 때 (다시 띄우기 간격)
         self.rviz = None
         self.log_proc = None
         self.tail_tab = 'local'
@@ -431,14 +503,19 @@ class Panel(QtWidgets.QWidget):
                               tip='/mpc/go — 조이스틱 B 와 같다. 정지는 조이스틱 LB/START')
         self.b_rviz = self._btn('RViz 열기', self.open_rviz, tip='노트북 RViz (2D Pose Estimate 는 여기서)')
         self.b_term = self._btn('젯슨 터미널', self.open_term, tip='젯슨 tmux 화면에 붙기 (Ctrl+b d 로 빠지기)')
+        self.cb_autoquiet = QtWidgets.QCheckBox('주행 시작 때 VS Code·크롬 자동 끄기')
+        self.cb_autoquiet.setToolTip('켜면 주행·맵핑·경로 기록·TRCBF 시작 때 젯슨 VS Code·크롬·RViz 를 닫는다 (CPU 를 주행에).\n'
+                                     '끄면 그대로 둔다 (12-03 기본 끔). 젯슨 ~/.mlcs_auto_quiet 파일로 기억')
+        self.cb_autoquiet.clicked.connect(lambda on: self.remote(['autoquiet', 'on' if on else 'off'], then_poll=True))
         self.b_quiet = self._btn('젯슨 VS Code·크롬 끄기', self.quiet,
                                  tip='./drive.sh quiet — 젯슨의 VS Code·크롬·RViz 를 닫아 CPU 를 주행에 몰아준다\n'
-                                     '(주행 시작·맵핑 시작은 자동으로 한다. ROS 노드는 건드리지 않음)')
+                                     '(아래 체크를 켜면 주행 시작 때 자동으로. ROS 노드는 건드리지 않음)')
         for i, b in enumerate([self.b_bench, self.b_race, self.b_mapping,
                                self.b_manual, self.b_pathrec, self.b_go,
                                self.b_int, self.b_kill, self.b_rviz,
                                self.b_term, self.b_quiet]):
             g.addWidget(b, 2 + i // 3, i % 3)
+        g.addWidget(self.cb_autoquiet, 2 + (i + 1) // 3 + 1, 0, 1, 3)
         return box
 
     def _trcbf_box(self):
@@ -447,9 +524,11 @@ class Panel(QtWidgets.QWidget):
         box = QtWidgets.QGroupBox('TRCBF / pure pursuit (젯슨, trcbf.yaml 의 웨이포인트)')
         g = QtWidgets.QGridLayout(box)
         self.tc_method = nofocus(QtWidgets.QComboBox())
-        self.tc_method.addItems(['none', 'nominal', 'trcbf', 'ball', 'mrcbf'])
-        self.tc_method.setToolTip('none = 장애물 무시, PP 만\nnominal = x̂ 에서 CBF\ntrcbf = 논문 방법\n'
-                                  'ball = TRCBF-ball\nmrcbf = MR-CBF (젯슨에 cvxpy 필요)')
+        self.tc_method.addItems(['trcbf', 'mrcbf', 'cccbf', 'cccbf_eta', 'ball', 'nominal', 'none'])
+        self.tc_method.setToolTip('trcbf = 논문 방법 (TRS)\nmrcbf = MR-CBF (SOCP)\ncccbf = CC-CBF (chance constraint, SOCP, 여유 z = 1.64)\n'
+                                  'cccbf_eta = CC-CBF, 여유 z = √η = 2.80 (TRCBF 타원과 같은 크기, 12-03 추가)\n'
+                                  'ball = TRCBF-ball\nnominal = x̂ 에서 CBF\nnone = 장애물 무시, PP 만\n'
+                                  '★ mrcbf·cccbf·cccbf_eta 는 젯슨에 cvxpy + clarabel 이 있어야 한다')
         self.tc_v = QtWidgets.QDoubleSpinBox()
         self.tc_v.setRange(0.2, 1.5)
         self.tc_v.setSingleStep(0.25)
@@ -467,23 +546,140 @@ class Panel(QtWidgets.QWidget):
         for c, (lab, w) in enumerate([('method', self.tc_method), ('v_ref', self.tc_v), ('lookahead', self.tc_l)]):
             g.addWidget(QtWidgets.QLabel(lab), 0, 2 * c)
             g.addWidget(w, 0, 2 * c + 1)
+        self.tc_scen = nofocus(QtWidgets.QComboBox())
+        self._tc_fill_scen(['side1', 'side040', 'side030', 'arc015'])    # 젯슨 목록이 오면 다시 채운다 (reload_lists)
+        self.tc_scen.setToolTip('src/trcbf_ros/config/scenario_<이름>.yaml (젯슨 목록)\n'
+                                'side040 = side1 (경로 옆 0.4 m), side030 = 0.3 m, arc015 = 큰 원 경계를 따라 1.15 m\n'
+                                'method none 이면 장애물은 RViz 에만 보이고 피하지 않는다')
+        g.addWidget(QtWidgets.QLabel('장애물'), 1, 0)
+        g.addWidget(self.tc_scen, 1, 1, 1, 5)
+        # 12-01: TRCBF 조합 (src/trcbf_ros/config/trcbf.yaml 머리말). 늘 네 값을 다 넘긴다 → trcbf.yaml 기본이 바뀌어도 고른 그대로
+        self.tc_combo = nofocus(QtWidgets.QComboBox())
+        for lab, key in [('C — 0.75 m/s, 후진, 데드밴드, Q(v), k_alpha 1 (기본)', 'C'),
+                         ('A — 0.5 m/s, 후진, 데드밴드, Q(v), k_alpha 1', 'A'),
+                         ('B — 0.5 m/s, 후진 끔, 데드밴드, Q(v), k_alpha 1', 'B'),
+                         ('12-02 후보 ① 0.75 m/s, k_alpha 2 (C 기반)', 'P1'),
+                         ('12-02 후보 ② 0.75 m/s, k_alpha 3', 'P2'),
+                         ('12-02 후보 ③ 1.0 m/s, k_alpha 3', 'P3'),
+                         ('12-02 후보 ④ 1.5 m/s, k_alpha 5 (side030 에서 시뮬 20 번 중 4~5 번 정지)', 'P4'),
+                         ('11-30 — 0.5 m/s, 후진, 데드밴드 끔, 상수 Q, k_alpha 10 (r_car 는 0.32)', '1130'),
+                         ('직접 (아래 칸을 손으로 바꿈)', '')]:
+            self.tc_combo.addItem(lab, key)
+        self.tc_combo.setToolTip('조합을 고르면 v_ref·lookahead 와 아래 칸을 채운다. 그다음 손으로 바꾸면 "직접"\n'
+                                 '11-30 의 r_car 0.35 는 launch 인자가 없어 여기서는 0.32 (trcbf.yaml) 그대로')
+        self.tc_rev = QtWidgets.QCheckBox('후진')
+        self.tc_rev.setToolTip('reverse:= — 길이 막히면 후진 cone 도 푼다')
+        self.tc_db = QtWidgets.QCheckBox('데드밴드 0.105')
+        self.tc_db.setToolTip('v_dead:=0.105 / 0 — VESC 가 못 돌리는 0 < |v| < 0.105 m/s 를 QP 가 안 고른다\n'
+                              '12-02 부터 모든 방법 (mrcbf·cccbf 포함) 에 같은 값으로 들어간다')
+        self.tc_qv = QtWidgets.QCheckBox('Q(v)')
+        self.tc_qv.setToolTip('qv:=true / false — EKF process noise 를 속도 비례로 (끄면 11-30 상수 Q, config/qv_off.yaml)')
+        self.tc_ka = QtWidgets.QDoubleSpinBox()
+        self.tc_ka.setRange(0.5, 20.0)
+        self.tc_ka.setSingleStep(0.5)
+        self.tc_ka.setDecimals(1)
+        self.tc_ka.setToolTip('k_alpha:= — α(B) = k_alpha·B [1/s]. 12-01 기본 1, 11-30 은 10')
+        g.addWidget(QtWidgets.QLabel('조합'), 2, 0)
+        g.addWidget(self.tc_combo, 2, 1, 1, 5)
+        opt = QtWidgets.QHBoxLayout()
+        for w in (self.tc_rev, self.tc_db, self.tc_qv):
+            opt.addWidget(w)
+        opt.addWidget(QtWidgets.QLabel('k_alpha'))
+        opt.addWidget(self.tc_ka)
+        self.tc_gamma = nofocus(QtWidgets.QComboBox())
+        self.tc_gamma.addItems(['0.95', '0.99'])
+        self.tc_gamma.setToolTip('gamma:= — confidence level. 12-03 부터 기본 0.95 (12-01 실차는 0.99)')
+        opt.addWidget(QtWidgets.QLabel('γ'))
+        opt.addWidget(self.tc_gamma)
+        # 12-03: 주입 noise — 조합 표에는 안 넣는다 (γ 처럼 따로). 기본 iso = trcbf.yaml
+        self.tc_noise = nofocus(QtWidgets.QComboBox())
+        self.tc_noise.addItems(['iso', 'aniso'])
+        self.tc_noise.setToolTip('noise:= — mocap 에 주입하는 noise (trcbf.yaml)\n'
+                                 'iso = 위치 σ 0.05 m · heading 3°\n'
+                                 'aniso = 차체 기준 앞뒤 σ_par 0.15 m · 옆 σ_perp 0.03 m')
+        opt.addWidget(QtWidgets.QLabel('noise'))
+        opt.addWidget(self.tc_noise)
+        opt.addStretch(1)
+        g.addLayout(opt, 3, 0, 1, 6)
+        self._tc_setting = False
+        self.tc_combo.currentIndexChanged.connect(self._tc_apply_combo)
+        for w in (self.tc_rev, self.tc_db, self.tc_qv):
+            w.toggled.connect(self._tc_manual)
+        self.tc_ka.valueChanged.connect(self._tc_manual)
+        self.tc_v.valueChanged.connect(self._tc_manual)
+        self._tc_apply_combo()
         self.b_tc_bench = self._btn('TRCBF bench', lambda: self.start_trcbf(True),
                                     tip='drive.sh trcbf bench:=true — 속도 0, 조향만 (거치대). 처음엔 이것부터')
         self.b_tc_run = self._btn('TRCBF 주행', lambda: self.start_trcbf(False), RED,
                                   tip='drive.sh trcbf — 실제 주행. 출발은 조이스틱 B (또는 위 "출발")\n'
                                       '정지는 START → "정지 (Ctrl+C)". 로그 ~/mlcs_data/trcbf/')
-        g.addWidget(self.b_tc_bench, 1, 0, 1, 3)
-        g.addWidget(self.b_tc_run, 1, 3, 1, 3)
+        g.addWidget(self.b_tc_bench, 4, 0, 1, 3)
+        g.addWidget(self.b_tc_run, 4, 3, 1, 3)
         return box
 
+    TC_COMBOS = {   # v_ref, 후진, 데드밴드, Q(v), k_alpha
+        'C': (0.75, True, True, True, 1.0),
+        'A': (0.5, True, True, True, 1.0),
+        'B': (0.5, False, True, True, 1.0),
+        '1130': (0.5, True, False, False, 10.0),
+        'P1': (0.75, True, True, True, 2.0),     # 12-02 후보 (src/trcbf_ros/README) — C 에서 속도·k_alpha 만
+        'P2': (0.75, True, True, True, 3.0),
+        'P3': (1.0, True, True, True, 3.0),
+        'P4': (1.5, True, True, True, 5.0),
+    }
+
+    def _tc_apply_combo(self, *_):
+        c = self.TC_COMBOS.get(self.tc_combo.currentData())
+        if c is None:
+            return
+        self._tc_setting = True
+        v, rev, db, qv, ka = c
+        self.tc_v.setValue(v)           # lookahead 는 0.5 + 0.33·v 로 따라간다
+        self.tc_rev.setChecked(rev)
+        self.tc_db.setChecked(db)
+        self.tc_qv.setChecked(qv)
+        self.tc_ka.setValue(ka)
+        self._tc_setting = False
+
+    def _tc_manual(self, *_):
+        if not self._tc_setting:
+            self.tc_combo.blockSignals(True)
+            self.tc_combo.setCurrentIndex(self.tc_combo.count() - 1)    # 직접
+            self.tc_combo.blockSignals(False)
+
+    def _tc_opts(self, method):
+        # 12-02 부터 모든 방법이 같은 설정 (데드밴드 포함) 으로 돈다 (trcbf.launch)
+        return [f'reverse:={str(self.tc_rev.isChecked()).lower()}',
+                f'qv:={str(self.tc_qv.isChecked()).lower()}',
+                f'k_alpha:={self.tc_ka.value():g}',
+                f'v_dead:={0.105 if self.tc_db.isChecked() else 0}',
+                f'gamma:={self.tc_gamma.currentText()}',
+                f'noise:={self.tc_noise.currentText()}']
+
+    def _tc_fill_scen(self, names):
+        cur = self.tc_scen.currentData() if self.tc_scen.count() else 'side040'
+        self.tc_scen.blockSignals(True)
+        self.tc_scen.clear()
+        self.tc_scen.addItem('기본 (trcbf.yaml 장애물 3개)', '')
+        for n in names:
+            self.tc_scen.addItem(n, n)
+        i = self.tc_scen.findData(cur)
+        self.tc_scen.setCurrentIndex(i if i >= 0 else 0)
+        self.tc_scen.blockSignals(False)
+
     def start_trcbf(self, bench):
-        m, v, l = self.tc_method.currentText(), self.tc_v.value(), self.tc_l.value()
-        if not bench and not self.ask(f'★ 실제로 달립니다 — TRCBF method {m}, v_ref {v:.2f}, lookahead {l:.2f}\n\n'
+        m, v, l, sc = self.tc_method.currentText(), self.tc_v.value(), self.tc_l.value(), self.tc_scen.currentData()
+        if m in ('mrcbf', 'cccbf', 'cccbf_eta') and not getattr(self, 'tc_cvxpy', True):
+            return self.warn(f'{m} 는 젯슨에 cvxpy·clarabel 이 있어야 해요 (지금 없음).\n'
+                             '젯슨에서: python3 -m pip install --user cvxpy clarabel "numpy<2"')
+        opts = self._tc_opts(m)
+        if not bench and not self.ask(f'★ 실제로 달립니다 — TRCBF method {m}, v_ref {v:.2f}, lookahead {l:.2f}, 장애물 {sc or "기본"}\n'
+                                      f'{self.tc_combo.currentText()}\n{" ".join(opts)}\n\n'
                                       '트랙이 비었고, 조이스틱(LB·START)이 손에 있나요?\n출발은 조이스틱 B 또는 "출발".'):
             return
         if self.st.get('session') == '1' and self.st.get('mode') != 'ended':
             return self.warn('이미 실행 중인 것이 있어요. 먼저 정지하세요.')
-        self.remote(['start', 'trcbf_bench' if bench else 'trcbf', m, f'{v:.2f}', f'{l:.2f}'])
+        self.remote(['start', 'trcbf_bench' if bench else 'trcbf', m, f'{v:.2f}', f'{l:.2f}', sc or '-'] + opts)
         self.tabs.setCurrentWidget(self.logs['screen'])
 
     def _map_box(self):
@@ -559,7 +755,15 @@ class Panel(QtWidgets.QWidget):
                                  '1.00 = 연구실 맵. 11-15 대회장: 1.1 로 과조향 줄었지만 부족 → 1.2 시험')
         self.le_log = QtWidgets.QLineEdit()
         self.le_log.setPlaceholderText('비우면 기록 안 함')
+        # 12-03: 동역학 모델 (race.yaml hmpc.hyper_model). '' = 상수 MPC, 아니면 HyperPM .npz. 다음 시작부터
+        self.cb_model = nofocus(QtWidgets.QComboBox())
+        self.cb_model.setToolTip('상수 MPC = hmpc.yaml 재동정 H / HyperPM = 매 풀이마다 네트워크가 스테이지별 파라미터\n'
+                                 'Jp_lobby (J′) = 메인 PC 12-03 권장 (지금 차 1 s 예측 오차 −46 %). 재빌드 없음, 다음 시작부터\n'
+                                 '바꾸면 기록 태그를 hpm_/con_ + v_max 로 제안한다 (hpm_v30_… 처럼 시작하거나 비었거나 mocap 일 때만)')
+        self.cb_model.activated.connect(lambda _i: self._suggest_tag())
+        self.sp_vmax.valueChanged.connect(lambda _v: self._suggest_tag())
         rows = [('맵', self.cb_map), ('트랙', self.cb_track), ('최고 속도 [m/s]', self.sp_vmax),
+                ('모델', self.cb_model),
                 ('장애물', self.cb_obs), ('오도메트리', self.cb_odom), ('맵 고정', self.cb_pin),
                 ('mocap 속도', self.cb_vel),
                 ('마찰 계수', self.sp_fric), ('조향 여유', self.sp_steer),
@@ -787,6 +991,10 @@ class Panel(QtWidgets.QWidget):
 
     def refresh_run(self):
         s = self.st
+        if 'autoquiet' in s:
+            self.cb_autoquiet.blockSignals(True)
+            self.cb_autoquiet.setChecked(s['autoquiet'] == '1')
+            self.cb_autoquiet.blockSignals(False)
         alive = time.monotonic() - self.st_t < 3 * STATUS_PERIOD_MS / 1000
         mode = s.get('mode', '')
         ended = mode == 'ended'                 # 끝나고 화면만 남음 → 새로 시작할 수 있다
@@ -803,6 +1011,11 @@ class Panel(QtWidgets.QWidget):
             self.state_lbl.setText('젯슨: 끝남 (화면 탭에서 마지막 출력 확인)')
         else:
             self.state_lbl.setText('젯슨: 대기 (실행 중인 것 없음)')
+        if alive and 'hyper_model' in s and mode not in ('trcbf', 'trcbf_bench', 'mapping'):
+            hm = s.get('hyper_model', '') or ''
+            hm = os.path.basename(hm)[:-4] if hm.endswith('.npz') else hm
+            # race.yaml 값이다 — 실행 중에 바꿨으면 지금 도는 것과 다를 수 있다 (다음 시작부터)
+            self.state_lbl.setText(self.state_lbl.text() + ('  · 모델 HyperPM ' + hm if hm else '  · 모델 상수'))
         if alive:
             dots = []
             for k, t in [('bringup', '드라이버'), ('lidar', '라이다'), ('carto', 'Cartographer'),
@@ -816,6 +1029,8 @@ class Panel(QtWidgets.QWidget):
         self.b_int.setEnabled(session)
         self.b_kill.setEnabled(alive)
         self.b_go.setEnabled(alive and (s.get('hmpc') == '1' or s.get('trcbf') == '1') and self.ros.ok)
+        # 차 (/viz/car) 는 hmpc 일 때 노트북에서 그린다. TRCBF 는 젯슨 track_viz 가 낸다 (12-03)
+        self.ros.set_draw_car(alive and s.get('hmpc') == '1' and s.get('trcbf') != '1')
         self.b_term.setEnabled(alive)
         self.b_savemap.setEnabled(mapping and s.get('job') != '1')
         self.b_maptrack.setEnabled(alive and not mapping and s.get('job') != '1')
@@ -845,7 +1060,17 @@ class Panel(QtWidgets.QWidget):
         newest = min(vesc_age, state_age, solve_age,
                      pose_age if pose_age is not None else 1e9,
                      now - r.scan_t[-1] if r.scan_t else 1e9)
+        # ★ 닫힌 RViz 를 거둔다 — poll 이 waitpid 라 안 부르면 rviz2 가 <defunct> 로 남는다 (12-03 노트북)
+        if self.rviz is not None and self.rviz.poll() is not None:
+            self.rviz = None
         bridge_up = self.bridge is not None and self.bridge.poll() is None
+        # ★ 브리지가 없어지면 10 초마다 다시 띄운다. 예전엔 빌려 쓰던 브리지 (car.sh rviz 가 띄운 것) 가
+        #   그쪽이 닫히며 같이 내려가도 몰랐다 — 칩은 '토픽 안 옴', 브리지 프로세스는 없음 (12-03 노트북)
+        if not bridge_up and time.monotonic() - self.bridge_try > 10.0:
+            if self.bridge is not None:
+                self.note('노트북 브리지가 없어졌습니다 — 다시 띄웁니다 (로그: mlcs_panel_bridge.log·mlcs_laptop_bridge.log)')
+            self.start_bridge()
+            bridge_up = self.bridge is not None and self.bridge.poll() is None
         if not bridge_up:
             self.chip('link', '브리지 ✗', RED)
         elif newest < 2.0:
@@ -893,6 +1118,12 @@ class Panel(QtWidgets.QWidget):
             kv = dict(l.split('=', 1) for l in out.splitlines() if '=' in l)
             self.maps = [x for x in kv.get('maps', '').split(',') if x]
             self.tracks = [x for x in kv.get('tracks', '').split(',') if x]
+            self.hyper_models = [x for x in kv.get('hyper_models', '').split(',') if x]
+            sc = [x for x in kv.get('trcbf_scenarios', '').split(',') if x]
+            if sc:
+                self._tc_fill_scen(sc)
+            if 'cvxpy' in kv:
+                self.tc_cvxpy = kv['cvxpy'] == '1'
             self.fill_cfg(keep_edits=True)
         self.ssh.run(['lists'], done, tag='lists')
 
@@ -938,7 +1169,41 @@ class Panel(QtWidgets.QWidget):
             lg = s.get('log', '')
             self.le_log.setText('' if lg in ("''", '""') else lg)
             self.yaml_loaded = True
+        self._fill_models(self.cb_model.currentData() if keep_edits and self.cb_model.count() else s.get('hyper_model', ''))
         self.check_cfg()
+
+    HYPER_DIR = 'src/mlcs_mpc/config/hyper/'
+
+    def _fill_models(self, cur):
+        """모델 콤보: 상수 + 젯슨의 .npz 목록. cur (race.yaml 값) 가 목록에 없어도 넣어 보여 준다."""
+        cur = cur or ''
+        items = [('상수 MPC (hmpc.yaml)', '')]
+        names = list(self.hyper_models)
+        if cur and os.path.basename(cur) not in names:
+            names.append(os.path.basename(cur))
+        for n in names:
+            lab = f'HyperPM {n[:-4] if n.endswith(".npz") else n}'
+            lab += {'Jp_lobby.npz': ' (12-03 기준)',
+                    'M_1203.npz': ' (평균 최고)',
+                    'N_1204.npz': ' (고속용)'}.get(n, '')
+            items.append((lab, self.HYPER_DIR + n))
+        self.cb_model.blockSignals(True)
+        self.cb_model.clear()
+        for lab, data in items:
+            self.cb_model.addItem(lab, data)
+        i = self.cb_model.findData(cur if not cur or cur.startswith(self.HYPER_DIR) else self.HYPER_DIR + os.path.basename(cur))
+        self.cb_model.setCurrentIndex(max(i, 0))
+        self.cb_model.blockSignals(False)
+
+    def _suggest_tag(self):
+        """모델·v_max 를 바꾸면 기록 태그 앞부분을 hpm_v30 / con_v30 로 (뒤 _a1 같은 꼬리는 둔다).
+        손으로 쓴 다른 태그는 건드리지 않는다: 비었거나 mocap 이거나 hpm_/con_v<숫자> 로 시작할 때만."""
+        t = self.le_log.text().strip()
+        m = re.fullmatch(r'(?:hpm|con)_v\d+(_.*)?', t)
+        if not (t in ('', 'mocap', "''") or m):
+            return
+        pre = ('hpm' if self.cb_model.currentData() else 'con') + f'_v{round(self.sp_vmax.value() * 10):02d}'
+        self.le_log.setText(pre + (m.group(1) or '' if m else ''))
 
     def map_changed(self, m):
         # 같은 맵에서 만든 트랙(<맵>_track)이 있으면 자동으로 고른다
@@ -966,6 +1231,7 @@ class Panel(QtWidgets.QWidget):
                 'friction': f'{self.sp_fric.value():.2f}', 'steer_plan_frac': f'{self.sp_steer.value():.2f}',
                 'wall_margin': f'{self.sp_wall.value():.2f}', 'wall_margin_inner': f'{self.sp_wall_in.value():.2f}',
                 'steer_gain': f'{self.sp_sgain.value():.2f}',
+                'hyper_model': self.cb_model.currentData() or '',
                 'log': self.le_log.text().strip()}
         def same(k, v):
             cur = self.st.get(k, '') or ''
@@ -975,7 +1241,7 @@ class Panel(QtWidgets.QWidget):
                     return abs(float(cur) - float(v)) < 1e-9
                 except ValueError:
                     return False
-            return cur == v or (k == 'log' and v == '' and cur in ("''", '""'))
+            return cur == v or (k in ('log', 'hyper_model') and v == '' and cur in ("''", '""'))
         changes = {k: v for k, v in want.items() if not same(k, v)}
         if not changes:
             self.note('설정: 바뀐 값이 없습니다')
@@ -983,6 +1249,8 @@ class Panel(QtWidgets.QWidget):
         for k, v in changes.items():
             if k in ('map', 'track', 'log') and not re.fullmatch(r'[A-Za-z0-9_.-]*', v):
                 return self.warn(f'{k} 값에 쓸 수 없는 글자가 있어요: {v}')
+            if k == 'hyper_model' and v and not re.fullmatch(re.escape(self.HYPER_DIR) + r'[A-Za-z0-9_.-]+\.npz', v):
+                return self.warn(f'모델 경로가 이상해요: {v}')
         text = '\n'.join(f'  {k}: {self.st.get(k, "")} → {v}' for k, v in changes.items())
         if self.st.get('session') == '1':
             text += '\n\n지금 실행 중인 것에는 적용되지 않아요. 다음 시작부터 적용돼요.'
@@ -1058,14 +1326,18 @@ class Panel(QtWidgets.QWidget):
 
     # ───────── 노트북 쪽 프로그램 ─────────
     def start_bridge(self):
-        if subprocess.run(['pgrep', '-f', ZB], stdout=subprocess.DEVNULL).returncode == 0:
+        self.bridge_try = time.monotonic()
+        # ^ 로 실행 파일 경로로 시작하는 것만 — 경로가 명령줄에 든 셸 등을 브리지로 잘못 보지 않게
+        if subprocess.run(['pgrep', '-f', '^' + ZB], stdout=subprocess.DEVNULL).returncode == 0:
             self.note('노트북 브리지가 이미 떠 있습니다 — 그대로 씁니다')
             self.bridge = _Running()
             return
         if not os.access(ZB, os.X_OK):
             self.note(f'노트북 브리지 실행 파일이 없습니다: {ZB} (tools/zenoh/README.md)')
             return
-        log = open(os.path.join(os.environ.get('TMPDIR', '/tmp'), 'mlcs_panel_bridge.log'), 'w')
+        log = open(os.path.join(os.environ.get('TMPDIR', '/tmp'), 'mlcs_panel_bridge.log'), 'a')
+        log.write(f'\n=== {time.strftime("%F %T")} 제어판 → link.sh {self.host} ===\n')
+        log.flush()
         # ★ SSH 터널 안으로 (link.sh). 젯슨 브리지는 와이파이에 열려 있지 않다 (2026-11-11)
         #   닫을 때 killpg 로 link.sh·터널·브리지가 같이 내려간다
         self.bridge = subprocess.Popen(
@@ -1076,7 +1348,12 @@ class Panel(QtWidgets.QWidget):
     def open_rviz(self):
         if self.rviz is not None and self.rviz.poll() is None:
             return self.note('RViz 가 이미 떠 있습니다')
-        self.rviz = subprocess.Popen(['rviz2', '-d', os.path.join(ROOT, 'tools', 'zenoh', 'laptop.rviz')],
+        # ★ 저장소 판을 그대로 열면 닫을 때 자동 저장으로 덮어써 git pull 이 막힌다 (12-03).
+        #   매번 ~/.cache/mlcs/ 로 새로 복사해 사본을 연다 (laptop.sh 와 같다)
+        copy = os.path.expanduser('~/.cache/mlcs/laptop.rviz')
+        os.makedirs(os.path.dirname(copy), exist_ok=True)
+        shutil.copyfile(os.path.join(ROOT, 'tools', 'zenoh', 'laptop.rviz'), copy)
+        self.rviz = subprocess.Popen(['rviz2', '-d', copy],
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                      start_new_session=True)
 
@@ -1107,9 +1384,20 @@ class Panel(QtWidgets.QWidget):
 
 
 class _Running:
-    """이미 떠 있던 브리지 (우리가 띄운 게 아니라 닫을 때 안 죽인다)."""
+    """이미 떠 있던 브리지 (우리가 띄운 게 아니라 닫을 때 안 죽인다).
+    ★ 살아 있는지 실제로 본다 (3 초마다 pgrep). 예전엔 늘 '살아 있음' 이라, 띄운 쪽 (car.sh rviz) 이
+    닫히며 브리지를 내려도 제어판이 몰랐다 (12-03)."""
+    def __init__(self):
+        self.t = 0.0
+        self.alive = True
+
     def poll(self):
-        return None
+        now = time.monotonic()
+        if now - self.t > 3.0:
+            self.t = now
+            self.alive = subprocess.run(['pgrep', '-f', '^' + ZB],
+                                        stdout=subprocess.DEVNULL).returncode == 0
+        return None if self.alive else 0
 
 
 def main():

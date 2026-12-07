@@ -19,15 +19,19 @@
 #     lists               맵·트랙 목록 (필요할 때만)
 #     screen              tmux 'race' 화면 마지막 80줄 (그 탭을 볼 때만)
 #     logs                로그 파일들 tail -F (연결 하나로 계속)
-#     set <키> <값>       race.yaml 값 바꾸기 (map track v_max obstacles log loc_odom map_pin vel_source friction steer_plan_frac wall_margin wall_margin_inner steer_gain delay_comp act_delay)
+#     set <키> <값>       race.yaml 값 바꾸기 (map track v_max hyper_model obstacles log loc_odom map_pin vel_source friction steer_plan_frac wall_margin wall_margin_inner steer_gain delay_comp act_delay)
 #     start bench|race|mapping|manual|pathrec
-#     start trcbf|trcbf_bench <method> <v_ref> <lookahead>   TRCBF / pure pursuit (drive.sh trcbf)
+#     start trcbf|trcbf_bench <method> <v_ref> <lookahead> [시나리오|-] [reverse:=… v_dead:=… qv:=… k_alpha:=… gamma:=… noise:=iso|aniso]
+#                                                                       TRCBF / pure pursuit (drive.sh trcbf)
 #     int                 tmux 'race' 에 Ctrl+C (drive.sh 가 정리하며 내린다)
 #     stop                drive.sh stop + tmux 세션 정리 (강제)
 #     savemap <이름>      맵핑 중 맵 저장 (백그라운드)
 #     maptrack <맵>       맵으로 트랙 만들기 (백그라운드)
 #     usage               drive.sh·race.sh·bat.sh 맨 위 사용법 주석 (명령어 탭을 열 때만)
 #     tunnel              노트북 SSH 터널(tools/zenoh/link.sh)의 젯슨 쪽. 그 터널 sshd 만 코어 0-3·nice 19
+#     autoquiet on|off    start (race·mapping·pathrec·trcbf) 때 drive.sh quiet 자동 실행 켜기/끄기
+#                         (~/.mlcs_auto_quiet 파일. 인자 없으면 지금 값. 기본 끔 — 12-03)
+#     quiet               지금 바로 drive.sh quiet (젯슨 VS Code·크롬·RViz 닫기 — 그 안의 Claude 도 꺼진다)
 # ============================================================================
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -62,6 +66,7 @@ status)
     fi
     flag hmpc   'lib/mlcs_mpc/hmpc_node'
     flag trcbf  'lib/trcbf_ros/trcbf_node'
+    if [ -e "$HOME/.mlcs_auto_quiet" ]; then echo autoquiet=1; else echo autoquiet=0; fi
     flag carto  '/lib/cartographer_ros/cartographer_node'
     flag bringup '/lib/vesc_driver/vesc_driver_node'
     flag lidar  '/lib/urg_node/'
@@ -74,6 +79,7 @@ status)
             k=$1; sub(":","",k); v=$0; sub(/^[^:]*:[ \t]*/,"",v); sub(/[ \t]*#.*/,"",v); gsub(/"/,"",v)
             if (!(k in seen)) { print k "=" v; seen[k]=1 } }
         /^  v_max:/ && !vm { v=$2; print "v_max=" v; vm=1 }
+        /^  hyper_model:/ && !hm { v=$0; sub(/^[^:]*:[ \t]*/,"",v); sub(/[ \t]*#.*/,"",v); gsub(/["\047]/,"",v); print "hyper_model=" v; hm=1 }
         /^  delay_comp:/ && !dc { v=$2; print "delay_comp=" v; dc=1 }
         /^  act_delay:/ && !ad { v=$2; print "act_delay=" v; ad=1 }
         /^  friction:/ && !fr { v=$2; print "friction=" v; fr=1 }
@@ -87,6 +93,11 @@ lists)
     light
     echo "maps=$(ls -t "$ROOT"/maps/*.pbstream 2>/dev/null | xargs -r -n1 basename | sed 's/\.pbstream$//' | paste -sd,)"
     echo "tracks=$(cd "$ROOT/lab_map/data/tracks" 2>/dev/null && ls -td -- */ | tr -d / | paste -sd,)"
+    echo "hyper_models=$(cd "$ROOT/src/mlcs_mpc/config/hyper" 2>/dev/null && ls -- *.npz 2>/dev/null | paste -sd,)"
+    echo "trcbf_scenarios=$(cd "$ROOT/src/trcbf_ros/config" 2>/dev/null && ls scenario_*.yaml | sed 's/^scenario_//; s/\.yaml$//' | paste -sd,)"
+    # mrcbf·cccbf·cccbf_eta 용 (파이썬을 띄우지 않고 설치 폴더만 본다)
+    #   ★ 12-03: ls -d 는 경로 하나라도 없으면 실패라 '없음' 으로 잘못 나왔다 → 하나라도 있으면 1
+    c=0; for d in "$HOME"/.local/lib/python3*/site-packages/cvxpy /usr/lib/python3/dist-packages/cvxpy /usr/local/lib/python3*/dist-packages/cvxpy; do [ -d "$d" ] && c=1; done; echo "cvxpy=$c"
     ;;
 usage)
     light
@@ -165,10 +176,22 @@ set)
                    # hmpc: 아래 두 칸 들여쓴 키. 없으면 hmpc: 바로 아래에 넣는다
                    if grep -qE "^  $k:" "$YAML"; then sed -i -E "s/^(  $k:[[:space:]]*)[^[:space:]#]+/\1$v/" "$YAML"
                    else sed -i -E "0,/^hmpc:/s//hmpc:\n  $k: $v/" "$YAML"; fi ;;
+        hyper_model)
+                   # 12-03: '' (또는 "''") = 상수 MPC, 아니면 src/mlcs_mpc/config/hyper/<이름>.npz. 다음 시작부터 적용
+                   [ "$v" = "''" ] && v=""
+                   if [ -n "$v" ]; then
+                       [[ "$v" =~ ^src/mlcs_mpc/config/hyper/[A-Za-z0-9_.-]+\.npz$ ]] || { echo "✗ hyper_model 형식: $v"; exit 1; }
+                       [ -f "$ROOT/$v" ] || { echo "✗ hyper_model 파일 없음: $v"; exit 1; }
+                       q="\"$v\""
+                   else
+                       q="''"
+                   fi
+                   grep -qE "^  hyper_model:" "$YAML" || { echo "✗ race.yaml 에 hyper_model 줄이 없습니다"; exit 1; }
+                   sed -i -E "0,/^  hyper_model:/s@^(  hyper_model:[[:space:]]*)(\"[^\"]*\"|'[^']*'|[^[:space:]#]*)@\1$q@" "$YAML" ;;
         *) echo "✗ 바꿀 수 없는 키: $k"; exit 1 ;;
     esac
     [ "$k" = steer_gain ] && { echo "✓ steer_gain = $v ($(sed -n 's/^  steer_map_act:[[:space:]]*//p' "$YAML" | head -1))"; exit 0; }
-    echo "✓ $k = $(case "$k" in v_max|friction|steer_plan_frac|wall_margin|wall_margin_inner|delay_comp|act_delay) sed -n "s/^  $k:[[:space:]]*\([^[:space:]#]*\).*/\1/p" "$YAML" | head -1 ;; *) yaml_get "$k" ;; esac)"
+    echo "✓ $k = $(case "$k" in v_max|hyper_model|friction|steer_plan_frac|wall_margin|wall_margin_inner|delay_comp|act_delay) sed -n "s/^  $k:[[:space:]]*\([^[:space:]#]*\).*/\1/p" "$YAML" | head -1 ;; *) yaml_get "$k" ;; esac)"
     ;;
 start)
     # ★ light 를 부르지 않는다 (위 원칙)
@@ -185,13 +208,40 @@ start)
         pathrec) cmd="./drive.sh pathrec" ;;
         trcbf|trcbf_bench)
             # start trcbf[_bench] <method> <v_ref> <lookahead>  (11-30 HAN 연구원님 TRCBF / pure pursuit)
-            tm="${3:-none}"; tv="${4:-0.5}"; tl="${5:-0.67}"
-            [[ "$tm" =~ ^(none|nominal|trcbf|ball|mrcbf)$ ]] || { echo "✗ method: $tm"; exit 1; }
+            # 7번째부터 (12-01): reverse:=true|false v_dead:=<m/s> qv:=true|false k_alpha:=<1/s>. 시나리오 없으면 6번째에 '-'
+            tm="${3:-none}"; tv="${4:-0.5}"; tl="${5:-0.67}"; ts="${6:-}"; [ "$ts" = - ] && ts=""
+            tx=""; tt=""
+            for a in "${@:7}"; do
+                case "$a" in
+                    reverse:=true|reverse:=false|qv:=true|qv:=false) ;;
+                    gamma:=0.95|gamma:=0.99) ;;
+                    noise:=iso|noise:=aniso) ;;
+                    v_dead:=*|k_alpha:=*)
+                        x="${a#*:=}"
+                        [[ "$x" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v x="$x" 'BEGIN{exit !(x <= 20)}' \
+                            || { echo "✗ $a (숫자)"; exit 1; } ;;
+                    *) echo "✗ trcbf 인자: $a (reverse qv v_dead k_alpha gamma noise 만)"; exit 1 ;;
+                esac
+                tx="$tx $a"
+                case "$a" in        # 로그 tag 에 기본 (조합 C) 과 다른 것만
+                    reverse:=false) tt="${tt}_norev" ;;
+                    qv:=false)      tt="${tt}_noqv" ;;
+                    v_dead:=0|v_dead:=0.0*) [[ "${a#*:=}" =~ ^0(\.0*)?$ ]] && tt="${tt}_nodb" ;;
+                    k_alpha:=*)     [[ "${a#*:=}" =~ ^1(\.0*)?$ ]] || tt="${tt}_ka${a#*:=}" ;;
+                    gamma:=0.99)    tt="${tt}_g99" ;;
+                    noise:=aniso)   tt="${tt}_aniso" ;;
+                esac
+            done
+            [[ "$ts" =~ ^[a-z0-9_]*$ ]] || { echo "✗ scenario: $ts"; exit 1; }
+            [ -z "$ts" ] || [ -f "$ROOT/src/trcbf_ros/config/scenario_$ts.yaml" ] || { echo "✗ 시나리오 파일 없음: scenario_$ts.yaml"; exit 1; }
+            [[ "$tm" =~ ^(none|nominal|trcbf|ball|mrcbf|cccbf|cccbf_eta)$ ]] || { echo "✗ method: $tm"; exit 1; }
             [[ "$tv" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v x="$tv" 'BEGIN{exit !(x >= 0.2 && x <= 1.5)}' \
                 || { echo "✗ v_ref (0.2~1.5): $tv"; exit 1; }
             [[ "$tl" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v x="$tl" 'BEGIN{exit !(x >= 0.3 && x <= 2.0)}' \
                 || { echo "✗ lookahead (0.3~2.0): $tl"; exit 1; }
-            cmd="./drive.sh trcbf method:=$tm v_ref:=$tv lookahead:=$tl tag:=${tm}_v${tv}_L${tl}"
+            cmd="./drive.sh trcbf method:=$tm v_ref:=$tv lookahead:=$tl tag:=${ts:+${ts}_}${tm}_v${tv}_L${tl}${tt}"
+            [ -n "$ts" ] && cmd="$cmd scenario:=$ts"
+            cmd="$cmd$tx"
             [ "$what" = trcbf_bench ] && cmd="$cmd bench:=true" ;;
         *) echo "✗ start bench|race|mapping|manual|pathrec|trcbf|trcbf_bench"; exit 1 ;;
     esac
@@ -205,7 +255,8 @@ start)
         fi
     fi
     # 주행·맵핑은 젯슨 데스크톱의 무거운 프로그램 (VS Code·크롬·RViz) 을 먼저 닫는다 — CPU 를 주행에 (2026-11-12)
-    if [ "$what" = race ] || [ "$what" = mapping ] || [ "$what" = pathrec ] || [ "$what" = trcbf ]; then
+    # ★ 12-03: 자동 끄기는 켰을 때만 (~/.mlcs_auto_quiet 있으면). 기본 끔 — 제어판 체크 / remote.sh autoquiet on|off
+    if [ -e "$HOME/.mlcs_auto_quiet" ] && { [ "$what" = race ] || [ "$what" = mapping ] || [ "$what" = pathrec ] || [ "$what" = trcbf ]; }; then
         "$ROOT/drive.sh" quiet 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tail -2
     fi
     echo "$what" > "$MODE_FILE"
@@ -217,6 +268,13 @@ start)
     ln -sfn "$SCREEN_LOG" "$HOME/mlcs_data/logs/panel_last.log"
     tmux new -d -s race "cd '$ROOT' && script -q -f -e -c \"$cmd\" '$SCREEN_LOG'; echo \"[종료 코드 \$?]\" | tee -a '$SCREEN_LOG'; echo ended > '$MODE_FILE'; echo; echo '[끝남 — 노트북 제어판에서 새로 시작할 수 있습니다]'; exec bash -l"
     echo "✓ 시작: $what"
+    ;;
+autoquiet)
+    case "${2:-}" in
+        on)  touch "$HOME/.mlcs_auto_quiet"; echo "✓ 주행 시작 때 VS Code·크롬 자동 끄기: 켬" ;;
+        off) rm -f "$HOME/.mlcs_auto_quiet"; echo "✓ 주행 시작 때 VS Code·크롬 자동 끄기: 끔" ;;
+        *)   [ -e "$HOME/.mlcs_auto_quiet" ] && echo "켬" || echo "끔" ;;
+    esac
     ;;
 quiet)
     "$ROOT/drive.sh" quiet 2>&1 | sed 's/\x1b\[[0-9;]*m//g'
@@ -243,7 +301,8 @@ savemap|maptrack)
     echo "✓ $1 $n 시작 — '작업' 로그 탭에서 진행 확인"
     ;;
 *)
-    sed -n '3,30p' "$0" | sed 's/^# \{0,1\}//'
+    # 머리 주석 전체 (3번째 줄부터 닫는 ==== 줄 전까지) — 줄 번호를 박으면 명령이 늘 때 잘린다
+    awk 'NR>=3 && /^# =+$/ {exit} NR>=3' "$0" | sed 's/^# \{0,1\}//'
     exit 1
     ;;
 esac

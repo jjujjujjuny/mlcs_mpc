@@ -11,6 +11,8 @@
 #  젯슨에서 먼저:  ./drive.sh bridge   (주행과 별도 창, tmux 안에서)
 #  터미널은 따로: ./car.sh term
 #  ★ 2026-11-11 부터 브리지는 SSH 터널 안으로 (link.sh) — 이 노트북 SSH 키가 젯슨에 있어야 한다
+#  ★ RViz 는 ~/.cache/mlcs/laptop.rviz 사본을 연다 (닫을 때 저장돼도 저장소는 그대로). 화면 배치를
+#    저장소에 남기려면:  cp ~/.cache/mlcs/laptop.rviz tools/zenoh/laptop.rviz  후 commit
 # ============================================================================
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -46,7 +48,7 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 LOG="${TMPDIR:-/tmp}/mlcs_laptop_bridge.log"
-if pgrep -f "$ZB" >/dev/null 2>&1; then
+if pgrep -f "^$ZB" >/dev/null 2>&1; then
     log "노트북 브리지가 이미 떠 있습니다 (제어판?) — 그대로 씁니다"
 else
     # ★ SSH 터널 안으로 (link.sh). 젯슨 브리지는 와이파이에 열려 있지 않다 (2026-11-11)
@@ -57,4 +59,8 @@ else
     log "브리지 → ${GRN}SSH 터널 → $HOST${RST}  (로그: $LOG, ${TMPDIR:-/tmp}/mlcs_tunnel.log)"
 fi
 log "RViz — Fixed Frame=map. 2D Pose Estimate 로 찍으면 젯슨으로 간다"
-rviz2 -d "$HERE/laptop.rviz"
+# ★ 저장소 판을 그대로 열면 RViz 가 닫을 때 자동 저장으로 덮어써 git pull 이 막힌다 (12-03 노트북).
+#   매번 새로 ~/.cache/mlcs/ 로 복사해 그 사본을 연다 → 저장소 갱신은 반영, 저장소 파일은 안 바뀐다
+RVIZ_COPY="$HOME/.cache/mlcs/laptop.rviz"
+mkdir -p "$(dirname "$RVIZ_COPY")" && cp -f "$HERE/laptop.rviz" "$RVIZ_COPY"
+rviz2 -d "$RVIZ_COPY"
