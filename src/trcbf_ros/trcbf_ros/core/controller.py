@@ -101,7 +101,7 @@ class Config:
     margin: bool = False               # trcbf: margin c(t) of Corollary 2 (False: c = 1); see README
     margin_bound: str = 'v7'           # eta'_k of Lemma 2: v7 = min{(sqrt(rho eta) + sqrt(kappa eta_bar))^2,
                                        # eta + eta_bar} (c_max 2.0), v6 = (sqrt(eta) + sqrt(kappa eta_bar))^2 (4.0)
-    margin_ref: str = 'compensated'    # reset reference psi with the margin: none | linear | compensated (margin.py)
+    margin_ref: str = 'exp'            # reset reference psi with the margin: none | linear | compensated | exp (margin.py)
     gamma: float = 0.95
     epsilon: float = 0.05
     kappa: float = 1.0                 # bound on kappa_k (Remark 2)

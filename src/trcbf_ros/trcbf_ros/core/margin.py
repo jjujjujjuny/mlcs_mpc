@@ -20,6 +20,10 @@ and R the time from the start to the next update:
 
     'linear'       psi = b (1 - s/R)
     'compensated'  psi = (b - dhat) exp(-k_alpha s) + dhat (1 - s/R)   if b >= dhat, else linear,
+    'exp'          compensated with dhat = 0: psi = b exp(-k_alpha s) if b >= 0, else linear. For b >= 0 the row is
+                   exactly the one without psi (-k(B - psi) + psi_dot = -k B), so it keeps the floor below as a buffer
+                   (the variant that was safe on the lagging car in the twin, 2026-12-07) and adds Corollary 2's recovery
+                   after an update with b < 0,
 
 dhat_j >= 0 an estimate of the decrease of B_j(xhat, c P) over the period at fixed xhat (c -> c_max, P -> P + R P_dot).
 After a late update (s > R) the linear parts stay at 0.
@@ -34,7 +38,7 @@ import numpy as np
 
 CHI2_BISECT_ITERS = 200
 MARGIN_BOUNDS = ('v7', 'v6')
-MARGIN_REFS = ('none', 'linear', 'compensated')
+MARGIN_REFS = ('none', 'linear', 'compensated', 'exp')
 
 
 def chi2_cdf(k, x):
@@ -126,7 +130,7 @@ class ResetReference:
         """New period: psi = b now, and psi >= 0 at the next update, rest seconds from now."""
         self.b = np.asarray(b, dtype=float).copy()
         self.dhat = np.maximum(np.asarray(dhat, dtype=float), 0.0) if self.kind == 'compensated' \
-            else np.zeros_like(self.b)
+            else np.zeros_like(self.b)                         # 'exp': dhat = 0
         self.rest = max(float(rest), 1e-9)
 
     def __call__(self, s):
@@ -135,7 +139,7 @@ class ResetReference:
         R = self.rest
         lin = (1.0 - s / R, -1.0 / R) if s < R else (0.0, 0.0)
         expo = math.exp(-self.k * s)
-        comp = (self.b >= self.dhat) if self.kind == 'compensated' else np.zeros(self.b.shape, dtype=bool)
+        comp = (self.b >= self.dhat) if self.kind != 'linear' else np.zeros(self.b.shape, dtype=bool)
         a = np.where(comp, self.b - self.dhat, 0.0)            # exponential part (compensated only)
         w = np.where(comp, self.dhat, self.b)                  # linear part
         return a * expo + w * lin[0], -self.k * a * expo + w * lin[1]

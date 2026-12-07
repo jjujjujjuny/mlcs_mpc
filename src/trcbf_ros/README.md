@@ -272,9 +272,12 @@ cvxpy 가 있을 때만). 상태를 (x, y, cos θ, sin θ) 로 두면 margin $c(
   $e^{-k_\alpha T_s}$ 만큼만 줄게 하므로 $B$ 의 바닥이 한 주기 감소량의 $1/(1-e^{-k_\alpha T_s})$ 배
   ($k_\alpha$ 1, 10 Hz 면 10.5 배) 로 올라간다. 12-07 부터 공저자 v7 원고를 따른다:
   $c_{\max}=(\eta_\gamma+\bar\eta)/\eta_\gamma=2$ (`margin_bound: v7`, Lemma 2 의 두 bound 중 작은 쪽) 이고,
-  행은 $B(\hat x,cP)-\psi_j$ 에 건다 (`margin_ref: compensated`, Corollary 2). $\psi_j$ 는 update 마다
-  $B_j(\hat x,P)$ 에서 시작해 다음 update 까지 0 이상으로 내려가므로 바닥이 올라가지 않는다. 기본값은 여전히
-  `margin: false` (시뮬레이션 비교: TRCBF 저장소 `experiments/configs/e12_twin.yaml` 의 stage `margin_v7`).
+  행은 $B(\hat x,cP)-\psi_j$ 에 건다 (Corollary 2). $\psi_j$ 는 update 마다 $b=B_j(\hat x,P)$ 에서 시작해 다음
+  update 까지 0 이상으로 내려간다. `compensated` 는 바닥을 한 주기 감소량 정도로 낮춰 더 붙지만, 그 경계에서
+  update 로 조금 밀리면 한 주기 안에 물러나야 해서 지연 있는 차의 트윈에서 infeasible·unsafe 가 늘었다.
+  기본 `exp` ($\psi=b\,e^{-k_\alpha s}$, $b<0$ 이면 선형으로 0 까지) 는 $b\ge0$ 일 때 행이 $\psi$ 없음과 같아서
+  바닥을 여유로 남기고, update 로 $B<0$ 이 된 뒤의 회복만 더한다. 기본값은 여전히 `margin: false`
+  (시뮬레이션 비교: TRCBF 저장소 `experiments/configs/e12_twin.yaml` 의 stage `margin_v7`, `margin_v7_fast`).
 - $\varepsilon=0.05$ 는 update 마다의 값이다. 30 s 주행 (300 update) 에서 Corollary 2 의
   $1-\sum_k\varepsilon_k$ 는 의미가 없다.
 - 구동기 지연 (바퀴 0.4 s, 조향 0.13 s) 을 넣으면 coverage 가 0.95 아래로 떨어진다. infeasible 로

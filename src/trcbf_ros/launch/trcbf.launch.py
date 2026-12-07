@@ -3,7 +3,7 @@
 trcbf.launch.py — TRCBF 실차 실험 (mocap 정답 + 주입 noise).
 
   ros2 launch trcbf_ros trcbf.launch.py [method:=trcbf|nominal|none|ball|mrcbf|cccbf|cccbf_eta] [margin:=false]
-                                        [margin_ref:=compensated|linear|none] [meas_rate:=10]
+                                        [margin_ref:=exp|compensated|linear|none] [meas_rate:=10]
                                         [noise:=iso|aniso] [seed:=0] [tag:=S1] [max_time:=60] [bench:=true]
                                         [v_dead:=0] [qv:=false]
 
@@ -81,7 +81,7 @@ def generate_launch_description():
         DeclareLaunchArgument('gamma', default_value='', description='confidence level (0.99 → η 11.34)'),
         DeclareLaunchArgument('margin', default_value='', description='true: Corollary 2 의 c(t)'),
         DeclareLaunchArgument('margin_ref', default_value='',
-                              description='margin 의 reset reference ψ: compensated (기본) | linear | none'),
+                              description='margin 의 reset reference ψ: exp (기본) | compensated | linear | none'),
         DeclareLaunchArgument('margin_bound', default_value='', description='c_max 식: v7 (기본, 2.0) | v6 (4.0)'),
         DeclareLaunchArgument('meas_rate', default_value='',
                               description='측정·EKF 갱신 주기 [Hz] (control_rate 50 의 약수: 50, 25, 10, 5, 2, 1)'),

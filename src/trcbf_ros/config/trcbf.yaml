@@ -57,8 +57,10 @@
     w_omega: 0.1                # steering cost weight: (v − v_des)² + w_omega (ω − ω_des)². 1 이면 장애물 앞에서 서기만 한다 (시뮬)
     margin: false               # true: Corollary 2 의 c(t) (측정 사이 ellipse 를 키움). README 의 "알려진 문제" 참고
     margin_bound: 'v7'          # c_max 식 (Lemma 2): v7 = min{(√(ρη)+√(κη̄))², η+η̄} → 2.0 | v6 = (√η+√(κη̄))² → 4.0 (비교용)
-    margin_ref: 'compensated'   # margin 과 함께 쓰는 reset reference ψ: none | linear | compensated. ψ 가 없으면 margin 이
-                                # B 의 바닥을 1/(1−e^{−k_alpha·T_s}) 배 (k_alpha 1, 10 Hz 면 10.5 배) 로 올려 차가 멈춘다
+    margin_ref: 'exp'           # margin 과 함께 쓰는 reset reference ψ: none | linear | compensated | exp.
+                                # exp = b·e^{−k_alpha s} (b ≥ 0 이면 행이 none 과 같고, update 로 B < 0 이 되면 다음 update 까지 0 으로
+                                # 회복): 지연 있는 차의 트윈에서 가장 안전했던 동작 (12-07). compensated 는 바닥을 없애 더 붙지만
+                                # 지연이 있으면 물러날 시간이 없어 infeasible·unsafe 가 늘었다
     gamma: 0.95                 # confidence level → η_γ = χ²_{3,γ} = 7.81 (0.99 면 11.34). 12-03 에 논문의 다른 실험과 맞춰 0.99 → 0.95 (후보 4개 시뮬레이션에서 TRCBF 안전 그대로, 2–4 cm 더 붙음)
     epsilon: 0.05               # update 1회당 위반 확률 (margin=true 일 때)
     kappa: 1.0                  # κ_k 상한 (EKF 는 미리 모르므로 1)

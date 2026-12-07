@@ -85,7 +85,7 @@ def test_reset_reference():
     b < dhat (also b < 0 after a failed update); a late update keeps the linear part at 0."""
     k, R = 1.0, 0.08
     b, dhat = np.array([0.30, 0.01, -0.05, 0.02]), np.array([0.02, 0.05, 0.03, 0.0])
-    for kind in ('linear', 'compensated'):
+    for kind in ('linear', 'compensated', 'exp'):
         ref = ResetReference(kind, k)
         ref.start(b, dhat, R)
         psi0, _ = ref(0.0)
@@ -98,6 +98,12 @@ def test_reset_reference():
             assert np.allclose(ref(s)[1], fd, atol=1e-6), (kind, s)
         if kind == 'linear':
             assert np.allclose(psiR, 0.0, atol=1e-15)
+        elif kind == 'exp':                                                    # dhat ignored: b e^{-ks} for b >= 0
+            for s in (0.0, 0.03, R):
+                psi, psid = ref(s)
+                assert np.allclose(psi[b >= 0], b[b >= 0] * math.exp(-k * s), atol=1e-15)
+                assert np.allclose(psid[b >= 0], -k * psi[b >= 0], atol=1e-12)  # -k (B - psi) + psi_dot = -k B
+            assert abs(psiR[2]) < 1e-15                                        # b < 0: linear recovery to 0
         else:
             assert abs(psiR[0] - (b[0] - dhat[0]) * math.exp(-k * R)) < 1e-12   # exponential part only
             assert np.allclose(psiR[1:3], 0.0, atol=1e-15)                     # b < dhat: linear
@@ -617,7 +623,7 @@ def test_controller_reset_reference():
         return
     from trcbf_ros.core.sim import start_pose
     path = load_path(TRACK)
-    for ref in ('compensated', 'linear'):
+    for ref in ('compensated', 'linear', 'exp'):
         ctrl = TrcbfController(Config(margin=True, margin_ref=ref, obs_lateral=0.3), path)
         assert abs(ctrl.margin.c_max - 2.0) < 1e-12
         t, rear = 0.0, start_pose(path)
