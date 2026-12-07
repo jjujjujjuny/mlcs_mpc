@@ -9,8 +9,9 @@ TRCBF row for the certificate on (xhat, c P) (Theorem 1 with Corollary 2's margi
     x* = xhat + e*,  grad = nabla h(x*) = (2(p* - c_j), 0),  P_c = c P,  w = P_c^{-1} e*
     P_c_dot = c_dot P + c (Q + sum_i u_i (D_i P + P D_i^T))
     a_i = grad^T g_i(xhat) - lam* w^T [c (D_i P + P D_i^T)] w
-    b   = lam* w^T [c_dot P + c Q] w - alpha(B),       row:  a^T u >= b
-    (a^T u - b - alpha(B) is the derivative of B(xhat, c P) along the observer; test_core checks it.)
+    b   = lam* w^T [c_dot P + c Q] w - alpha(B - psi) + psi_dot,       row:  a^T u >= b
+    (a^T u - b - alpha(B - psi) + psi_dot is the derivative of B(xhat, c P) along the observer; test_core checks it.)
+    psi = psi_dot = 0 without the reset reference of Corollary 2 (core/margin.py ResetReference).
 
 alpha(B) (alpha_form; every form has slope k_alpha at B = 0 and is k_alpha B for B < 0):
     'linear'  k_alpha B
@@ -249,9 +250,13 @@ class SafetyFilter:
             out.append(float(m @ m - ob.rho ** 2) + ws[float(ob.ell)].solve(q, self.eta).value)
         return out
 
-    def trcbf_rows(self, xhat, P, c, c_dot, Q, Q_v=None):
+    def trcbf_rows(self, xhat, P, c, c_dot, Q, Q_v=None, psi=None, psi_dot=None):
         """TRCBF rows for v >= 0 with Q(v) = Q + |v| Q_v folded in by project() through
-        ObstacleInfo.s_v (module docstring). Q_v None: constant Q."""
+        ObstacleInfo.s_v (module docstring). Q_v None: constant Q. psi, psi_dot (one per obstacle):
+        the reset reference, alpha(B) -> alpha(B - psi) - psi_dot; None: 0."""
+        n_ob = len(self.obstacles)
+        psi = np.zeros(n_ob) if psi is None else np.asarray(psi, dtype=float)
+        psi_dot = np.zeros(n_ob) if psi_dot is None else np.asarray(psi_dot, dtype=float)
         Pc = c * P
         maps = self._maps()
         ws = self._workspaces(Pc, maps)
@@ -260,7 +265,7 @@ class SafetyFilter:
         Pdot_u = [c * (Di @ P + P @ Di.T) for Di in D]
         Pdot_0 = c_dot * P + c * Q
         A, b, infos = [], [], []
-        for ob, M in zip(self.obstacles, maps, strict=True):
+        for j, (ob, M) in enumerate(zip(self.obstacles, maps, strict=True)):
             m = M @ xhat - (ob.cx, ob.cy)
             h0 = float(m @ m - ob.rho ** 2)
             q = 2.0 * M.T @ m
@@ -272,7 +277,7 @@ class SafetyFilter:
             w = np.linalg.solve(Pc, e)
             a = np.array([grad @ G[:, i] - res.lam * (w @ Pdot_u[i] @ w) for i in range(2)])
             A.append(a)
-            b.append(res.lam * (w @ Pdot_0 @ w) - self.alpha(B))
+            b.append(res.lam * (w @ Pdot_0 @ w) - self.alpha(B - psi[j]) + psi_dot[j])
             s_v = 0.0 if Q_v is None else float(res.lam * c * (w @ Q_v @ w))
             infos.append(ObstacleInfo(B=B, lam=res.lam, case=CASE_CODE.get(res.case, 9),
                                       x_star=x_star, s_v=s_v))
@@ -372,7 +377,8 @@ class SafetyFilter:
         return FilterResult(u=u, feasible=feasible, obstacles=infos, n_active=n_active,
                             solve_time=time.perf_counter() - t0, cone=cone)
 
-    def solve(self, u_des, xhat, P, c=1.0, c_dot=0.0, Q=None, lo=None, hi=None, Q_v=None):
+    def solve(self, u_des, xhat, P, c=1.0, c_dot=0.0, Q=None, lo=None, hi=None, Q_v=None, psi=None,
+              psi_dot=None):
         t0 = time.perf_counter()
         Q = np.zeros((self.n, self.n)) if Q is None else Q
         if self._soc is not None:
@@ -380,7 +386,7 @@ class SafetyFilter:
         if self.method == 'nominal':
             Ab, bb, infos = self.nominal_rows(xhat)
         elif self.method == 'trcbf':
-            Ab, bb, infos = self.trcbf_rows(xhat, P, c, c_dot, Q, Q_v)
+            Ab, bb, infos = self.trcbf_rows(xhat, P, c, c_dot, Q, Q_v, psi, psi_dot)
         elif self.method == 'ball':
             Ab, bb, infos = self.ball_rows(xhat, P, Q, Q_v)
         else:                                # none, or a SOCP baseline without obstacles

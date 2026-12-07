@@ -56,9 +56,13 @@
     method: 'trcbf'             # none | nominal (x̂ 에서 CBF) | trcbf | ball (TRCBF-ball) | mrcbf (MR-CBF, cvxpy 필요)
     w_omega: 0.1                # steering cost weight: (v − v_des)² + w_omega (ω − ω_des)². 1 이면 장애물 앞에서 서기만 한다 (시뮬)
     margin: false               # true: Corollary 2 의 c(t) (측정 사이 ellipse 를 키움). README 의 "알려진 문제" 참고
+    margin_bound: 'v7'          # c_max 식 (Lemma 2): v7 = min{(√(ρη)+√(κη̄))², η+η̄} → 2.0 | v6 = (√η+√(κη̄))² → 4.0 (비교용)
+    margin_ref: 'compensated'   # margin 과 함께 쓰는 reset reference ψ: none | linear | compensated. ψ 가 없으면 margin 이
+                                # B 의 바닥을 1/(1−e^{−k_alpha·T_s}) 배 (k_alpha 1, 10 Hz 면 10.5 배) 로 올려 차가 멈춘다
     gamma: 0.95                 # confidence level → η_γ = χ²_{3,γ} = 7.81 (0.99 면 11.34). 12-03 에 논문의 다른 실험과 맞춰 0.99 → 0.95 (후보 4개 시뮬레이션에서 TRCBF 안전 그대로, 2–4 cm 더 붙음)
     epsilon: 0.05               # update 1회당 위반 확률 (margin=true 일 때)
     kappa: 1.0                  # κ_k 상한 (EKF 는 미리 모르므로 1)
+    rho: 1.0                    # ρ_k 상한 (v7 Lemma 2, 항상 ≤ 1)
     k_alpha: 1.0                # α(B) = k_alpha·B [1/s]. 11-30 은 10: 실차 obs1 에서 안전 원 안 10~17 cm 까지 들어가 멈췄다. 실차 맞춤 트윈에서 10 은 360 run 중 원 안 239 (1.0 m/s), 93 (0.5 m/s); 1 인 A·B·C (0.5, 0.75 m/s) 는 0
     alpha_form: 'linear'        # α 모양: linear = k_alpha·B | sat = k_alpha·B/(1 + k_alpha·B/alpha_a) | sqrt = k_alpha·B/√(1 + k_alpha²·B/alpha_a²). 모두 B=0 기울기가 k_alpha
     alpha_a: 0.0                # sat: 멀리서 α 의 상한 [m²/s] · sqrt: 멀리서 α ≈ alpha_a·√B, 즉 접근 속도 상한 alpha_a/2 [m/s]

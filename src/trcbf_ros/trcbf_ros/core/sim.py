@@ -107,7 +107,10 @@ def main():
             ('nominal', replace(base, method='nominal')),
             ('trcbf c=1', replace(base, method='trcbf', margin=False))]
     if not base.lifted:                  # margin, ball and mrcbf are written for the pose state
-        runs += [('trcbf c(t)', replace(base, method='trcbf', margin=True)),
+        runs += [('trcbf v6 c(t)', replace(base, method='trcbf', margin=True, margin_bound='v6', margin_ref='none')),
+                 ('trcbf c(t)', replace(base, method='trcbf', margin=True, margin_bound='v7', margin_ref='none')),
+                 ('trcbf c(t)+psi', replace(base, method='trcbf', margin=True, margin_bound='v7',
+                                            margin_ref='compensated')),
                  ('ball', replace(base, method='ball', margin=False))]
     socp = importlib.util.find_spec('cvxpy') is not None
     if socp and not base.lifted:

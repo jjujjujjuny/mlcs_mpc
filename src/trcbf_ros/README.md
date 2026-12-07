@@ -30,7 +30,7 @@ launch 는 mlcs_mpc `track_viz` 에도 같은 `state_ref` 를 넘겨, RViz 의 �
 | `trcbf_ros/core/controller.py` | 한 주기: EKF 예측 → 측정·갱신 → margin → pure pursuit → 필터 → 조향각. `Config` 가 모든 파라미터 |
 | `trcbf_ros/core/model.py` | control point 운동학 $g$, $D_i$, $\dot P$. 상태 (x, y, θ) 와 (x, y, cos θ, sin θ) |
 | `trcbf_ros/core/ekf.py` | 측정 생성 (seed 고정 noise, iso/aniso) 과 continuous–discrete EKF |
-| `trcbf_ros/core/margin.py` | $\eta_\gamma=\chi^2_{n,\gamma}$ ($n\le4$), CC-CBF 의 $z_\gamma$, Corollary 2 의 $c(t)$ (scipy 없이) |
+| `trcbf_ros/core/margin.py` | $\eta_\gamma=\chi^2_{n,\gamma}$ ($n\le4$), CC-CBF 의 $z_\gamma$, Corollary 2 의 $c(t)$ 와 reset reference $\psi$ (scipy 없이) |
 | `trcbf_ros/core/filter.py` | 모든 method 의 장애물 행, 입력 집합 (전진·후진 cone, 데드밴드), steering cost weight 를 넣은 QP·SOCP |
 | `trcbf_ros/core/mrcbf.py` | MR-CBF baseline 의 행 (장애물마다 second-order cone) |
 | `trcbf_ros/core/cccbf.py` | CC-CBF baseline 의 행 (1차 근사 Gaussian chance constraint, 장애물마다 second-order cone) |
@@ -207,6 +207,7 @@ QP infeasible 연속 등) 혼자 다시 출발하지 않는다.
 | `xh_*, P_*` | EKF 추정과 공분산 |
 | `nees, in_set` | $e^\top P^{-1}e$, $e\in\mathcal E_\gamma$ 여부 (평균이 coverage) |
 | `c, c_dot` | margin |
+| `psi{j}` | 장애물 j 의 reset reference $\psi_j$ (margin 과 `margin_ref` 를 켰을 때, 아니면 0) |
 | `delta_des, ud_*, u_*` | pure pursuit 조향각, 조향 한계 안으로 자른 $u_{\mathrm{des}}$, 걸러진 입력 |
 | `delta, steer_cmd, speed_cmd` | 실제 조향각, 서보 명령, 속도 명령 |
 | `feasible, n_active, solve_ms` | QP (MR-CBF, CC-CBF 는 SOCP) |
@@ -266,9 +267,14 @@ cvxpy 가 있을 때만). 상태를 (x, y, cos θ, sin θ) 로 두면 margin $c(
   infeasible 해진다. `v_min: 0`, `k_alpha: 10` 은 이것을 줄이려는 값이다 (`k_alpha: 1` 이나
   `v_min: 0.2` 면 거의 항상 infeasible). 예전 설정 (weight 1, 전진만) 의 이야기다. 지금 설정 (weight 0.1,
   후진) 에서는 반대로 `k_alpha` 1 이 멈춤도 적고 안전하다 (위 '설정').
-- margin $c(t)$ 를 켜면 대부분 멈춰 있었다. 측정 사이 0.1 s 에 $c$ 가 1→4 로 오르면서 $B$ 가
-  $\dot c\,\partial B/\partial c$ 만큼 깎인다. 그래서 기본값은 `margin: false`. $\kappa_k$ 를 실제
-  값으로 쓰면 (시뮬의 $P$ 로 약 0.3) $c_{\max}$ 가 4 에서 약 2.4 로 줄어든다.
+- margin $c(t)$ 를 켜면 대부분 멈춰 있었다 (12-07 전, `margin_bound: v6`, $\psi$ 없음). 측정 사이 0.1 s 에 $c$ 가
+  1→4 로 오르면서 $B$ 가 $\dot c\,\partial B/\partial c$ 만큼 깎이고, $\alpha(B)=k_\alpha B$ 는 한 주기에
+  $e^{-k_\alpha T_s}$ 만큼만 줄게 하므로 $B$ 의 바닥이 한 주기 감소량의 $1/(1-e^{-k_\alpha T_s})$ 배
+  ($k_\alpha$ 1, 10 Hz 면 10.5 배) 로 올라간다. 12-07 부터 공저자 v7 원고를 따른다:
+  $c_{\max}=(\eta_\gamma+\bar\eta)/\eta_\gamma=2$ (`margin_bound: v7`, Lemma 2 의 두 bound 중 작은 쪽) 이고,
+  행은 $B(\hat x,cP)-\psi_j$ 에 건다 (`margin_ref: compensated`, Corollary 2). $\psi_j$ 는 update 마다
+  $B_j(\hat x,P)$ 에서 시작해 다음 update 까지 0 이상으로 내려가므로 바닥이 올라가지 않는다. 기본값은 여전히
+  `margin: false` (시뮬레이션 비교: TRCBF 저장소 `experiments/configs/e12_twin.yaml` 의 stage `margin_v7`).
 - $\varepsilon=0.05$ 는 update 마다의 값이다. 30 s 주행 (300 update) 에서 Corollary 2 의
   $1-\sum_k\varepsilon_k$ 는 의미가 없다.
 - 구동기 지연 (바퀴 0.4 s, 조향 0.13 s) 을 넣으면 coverage 가 0.95 아래로 떨어진다. infeasible 로

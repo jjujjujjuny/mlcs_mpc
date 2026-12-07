@@ -22,7 +22,7 @@ from trcbf_ros.core.controller import Config, TrcbfController, load_config  # no
 from trcbf_ros.core.ekf import MeasurementSource, PoseEKF, meas_cov  # noqa: E402
 from trcbf_ros.core.filter import (CONE_FORWARD, CONE_REVERSE, CONE_STOP, H_OBS, SOCP_METHODS, Obstacle,  # noqa: E402
                                    SafetyFilter)
-from trcbf_ros.core.margin import UpdateMargin, chi2_cdf, chi2_ppf, norm_ppf  # noqa: E402
+from trcbf_ros.core.margin import ResetReference, UpdateMargin, chi2_cdf, chi2_ppf, norm_ppf, update_eta  # noqa: E402
 from trcbf_ros.core.model import (disc_map, lift, omega_to_steer, p_dot, p_dot_any, rear_to_point,  # noqa: E402
                                   state_to_rear, unlift, x_dot, x_dot_any)
 from trcbf_ros.core.pursuit import PurePursuit, load_path  # noqa: E402
@@ -56,12 +56,52 @@ def test_chi2_quantiles():
 
 def test_margin_sawtooth():
     m = UpdateMargin(3, 3, 0.95, 0.05, 1.0, 0.1)
-    assert abs(m.c_max - 4.0) < 1e-12          # kappa = 1, m = n: sqrt(eta') = 2 sqrt(eta)
+    assert abs(m.c_max - 2.0) < 1e-12          # v7, kappa = rho = 1, m = n, eps = 1 - gamma: eta' = 2 eta
+    assert abs(UpdateMargin(3, 3, 0.95, 0.05, 1.0, 0.1, bound='v6').c_max - 4.0) < 1e-12  # sqrt(eta') = 2 sqrt(eta)
+    assert UpdateMargin(3, 3, 0.95, 0.05, 0.1, 0.1, rho=0.1).c_max == 1.0   # eta' < eta: c = max{1, eta'/eta}
     assert m(0.0) == (1.0, (m.c_max - 1.0) / 0.1)
     c, _ = m(0.1 - 1e-12)
     assert abs(c - m.c_max) < 1e-9
     assert m(0.25) == (m.c_max, 0.0)           # 늦은 update: c_max 유지
     assert UpdateMargin(3, 3, 0.95, 0.05, 1.0, 0.1, enabled=False)(0.05) == (1.0, 0.0)
+
+
+def test_update_eta_v7():
+    """Lemma 2 (v7): the smaller of the two bounds; never above v6 nor above eta + eta_bar; eta + eta_bar at
+    kappa = rho = 1."""
+    rng = np.random.default_rng(11)
+    for _ in range(200):
+        eta, eb = rng.uniform(1, 15), rng.uniform(1, 15)
+        k, r = rng.uniform(0.01, 1), rng.uniform(0.01, 1)
+        v7, v6 = update_eta(eta, eb, k, r), update_eta(eta, eb, k, r, 'v6')
+        tri = (math.sqrt(r * eta) + math.sqrt(k * eb)) ** 2
+        assert abs(v7 - min(tri, eta + eb)) < 1e-12
+        assert v7 <= v6 + 1e-12 and v7 <= eta + eb + 1e-12
+        assert abs(update_eta(eta, eb) - (eta + eb)) < 1e-12
+
+
+def test_reset_reference():
+    """psi = b at the start, >= 0 at the next update (rest), psi_dot = d psi / ds; compensated is linear for
+    b < dhat (also b < 0 after a failed update); a late update keeps the linear part at 0."""
+    k, R = 1.0, 0.08
+    b, dhat = np.array([0.30, 0.01, -0.05, 0.02]), np.array([0.02, 0.05, 0.03, 0.0])
+    for kind in ('linear', 'compensated'):
+        ref = ResetReference(kind, k)
+        ref.start(b, dhat, R)
+        psi0, _ = ref(0.0)
+        assert np.allclose(psi0, b, atol=1e-15)
+        psiR, _ = ref(R)
+        assert np.all(psiR >= -1e-15)
+        for s in (0.0, 0.013, 0.05, R - 1e-3, 0.2):
+            h = 1e-7
+            fd = (ref(s + h)[0] - ref(max(s - h, 0.0))[0]) / (s + h - max(s - h, 0.0))
+            assert np.allclose(ref(s)[1], fd, atol=1e-6), (kind, s)
+        if kind == 'linear':
+            assert np.allclose(psiR, 0.0, atol=1e-15)
+        else:
+            assert abs(psiR[0] - (b[0] - dhat[0]) * math.exp(-k * R)) < 1e-12   # exponential part only
+            assert np.allclose(psiR[1:3], 0.0, atol=1e-15)                     # b < dhat: linear
+        assert np.all(ref(0.3)[0] >= -1e-15)                                   # late update
 
 
 # ── worst case 와 row ────────────────────────────────────────────────
@@ -107,6 +147,32 @@ def test_trcbf_row_is_dB_dt():
 
         fd = (at(h) - at(-h)) / (2 * h)
         assert abs(fd - pred) <= 1e-6 * (1 + abs(fd)), (fd, pred)
+
+
+def test_trcbf_row_with_reference():
+    """With psi: a^T u - b - alpha(B - psi) + psi_dot = d/dt B(xhat, c P) (alpha(B) -> alpha(B - psi) - psi_dot)."""
+    rng = np.random.default_rng(12)
+    obs = [Obstacle(0.0, 0.0, 0.47), Obstacle(2.5, 0.5, 0.40)]
+    Q = np.diag([2e-3, 2e-3, 5e-3])
+    for form, a in (('linear', 0.0), ('sat', 2.0)):
+        f = SafetyFilter(obs, 'trcbf', 0.2, 0.33, 3.0, ETA3, 0.0, 1.5, 0.38, alpha_form=form, alpha_a=a)
+        for _ in range(50):
+            x = np.array([rng.uniform(0.8, 1.6), rng.uniform(-1.5, 1.5), rng.uniform(-3, 3)])
+            P = rand_spd(rng)
+            u = np.array([rng.uniform(0.0, 1.5), rng.uniform(-1, 1)])
+            c, c_dot = rng.uniform(1, 2), rng.uniform(0, 10)
+            psi, psi_dot = rng.uniform(-0.2, 0.5, 2), rng.uniform(-5, 1, 2)
+            A, b, infos = f.trcbf_rows(x, P, c, c_dot, Q, psi=psi, psi_dot=psi_dot)
+            for j, ob in enumerate(obs):
+                pred = A[j] @ u - b[j] - f.alpha(infos[j].B - psi[j]) + psi_dot[j]
+                h = 1e-6
+
+                def at(s, x=x, P=P, u=u, c=c, c_dot=c_dot, ob=ob):
+                    xs = x + s * x_dot(x, u, 0.2)
+                    return robust_value(xs, (c + s * c_dot) * (P + s * p_dot(x, P, u, Q, 0.2)), ob)
+
+                fd = (at(h) - at(-h)) / (2 * h)
+                assert abs(fd - pred) <= 1e-6 * (1 + abs(fd)), (fd, pred)
 
 
 def test_alpha_forms():
@@ -540,6 +606,48 @@ def test_measurement_schedule_under_jitter():
     c_end = 1.0 + (ctrl.margin.c_max - 1.0) * 4 / 5     # last tick before an update
     assert all(abs(cs[i - 1] - c_end) < 1e-12 for i in idx[1:])
     assert all(cs[i] == 1.0 for i in idx)
+
+
+def test_controller_reset_reference():
+    """margin with psi (v7, compensated): at every update tick psi_j = B_j(xhat, P) (c = 1), the row value Bc_j
+    starts the period on psi_j, and psi_j >= 0 on the last tick before an update when the period started at b >= 0.
+    Without the margin, psi = 0."""
+    if not os.path.isfile(TRACK):
+        print('  (skip: mlcs_mpc waypoints not found)')
+        return
+    from trcbf_ros.core.sim import start_pose
+    path = load_path(TRACK)
+    for ref in ('compensated', 'linear'):
+        ctrl = TrcbfController(Config(margin=True, margin_ref=ref, obs_lateral=0.3), path)
+        assert abs(ctrl.margin.c_max - 2.0) < 1e-12
+        t, rear = 0.0, start_pose(path)
+        ctrl.reset(t, rear, 0)
+        rows = []
+        for _ in range(60):
+            t += 0.02
+            rows.append(ctrl.step(t, rear, bench=True).row)
+        n_ob = len(ctrl.obstacles)
+        starts = [i for i, r in enumerate(rows) if r['meas']]
+        for i in starts:
+            for j in range(n_ob):
+                assert rows[i]['c'] == 1.0
+                assert abs(rows[i][f'psi{j}'] - rows[i][f'B{j}']) < 1e-12
+                assert abs(rows[i][f'psi{j}'] - rows[i][f'Bc{j}']) < 1e-12
+        for i0, i1 in zip(starts[:-1], starts[1:], strict=True):
+            for j in range(n_ob):
+                if rows[i0][f'psi{j}'] >= 0.0:
+                    assert rows[i1 - 1][f'psi{j}'] >= 0.0
+    for form in ('sat', 'sqrt'):                       # psi decays at k_alpha: linear alpha only
+        try:
+            Config(margin=True, alpha_form=form, alpha_a=1.0).validate()
+            raise AssertionError(f'{form} with psi accepted')
+        except ValueError:
+            pass
+    Config(margin=True, margin_ref='none', alpha_form='sat', alpha_a=1.0).validate()
+    ctrl = TrcbfController(Config(margin=False), path)
+    ctrl.reset(0.0, start_pose(path), 0)
+    r = ctrl.step(0.02, start_pose(path), bench=True).row
+    assert ctrl.ref is None and r['psi0'] == 0.0
 
 
 # ── EKF ──────────────────────────────────────────────────────────────

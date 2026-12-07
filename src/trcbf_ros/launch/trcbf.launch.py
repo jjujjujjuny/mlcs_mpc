@@ -3,6 +3,7 @@
 trcbf.launch.py — TRCBF 실차 실험 (mocap 정답 + 주입 noise).
 
   ros2 launch trcbf_ros trcbf.launch.py [method:=trcbf|nominal|none|ball|mrcbf|cccbf|cccbf_eta] [margin:=false]
+                                        [margin_ref:=compensated|linear|none] [meas_rate:=10]
                                         [noise:=iso|aniso] [seed:=0] [tag:=S1] [max_time:=60] [bench:=true]
                                         [v_dead:=0] [qv:=false]
 
@@ -44,7 +45,7 @@ FROM_HMPC = ('steer_map_cmd', 'steer_map_act', 'max_steer', 'max_steer_rate')
 WHEELBASE_TOL = 1e-6        # mocap.yaml 과 trcbf.yaml 의 wheelbase 가 같아야 한다 [m]
 # 문자열 파라미터: launch_ros 는 dict 의 문자열을 YAML 로 읽어서 tag:=2026 이 int, 1108_5 가 11085 가
 # 된다 (노드 파라미터 타입 오류). 문자열로 고정한다.
-STR_PARAMS = ('method', 'noise', 'waypoint_file', 'tag', 'state_ref')
+STR_PARAMS = ('method', 'noise', 'waypoint_file', 'tag', 'state_ref', 'margin_ref', 'margin_bound')
 
 
 def _ros_params(path):
@@ -79,6 +80,11 @@ def generate_launch_description():
         DeclareLaunchArgument('reverse', default_value='', description='true: 후진 허용'),
         DeclareLaunchArgument('gamma', default_value='', description='confidence level (0.99 → η 11.34)'),
         DeclareLaunchArgument('margin', default_value='', description='true: Corollary 2 의 c(t)'),
+        DeclareLaunchArgument('margin_ref', default_value='',
+                              description='margin 의 reset reference ψ: compensated (기본) | linear | none'),
+        DeclareLaunchArgument('margin_bound', default_value='', description='c_max 식: v7 (기본, 2.0) | v6 (4.0)'),
+        DeclareLaunchArgument('meas_rate', default_value='',
+                              description='측정·EKF 갱신 주기 [Hz] (control_rate 50 의 약수: 50, 25, 10, 5, 2, 1)'),
         DeclareLaunchArgument('noise', default_value='', description='iso | aniso'),
         DeclareLaunchArgument('seed', default_value='', description='noise seed (run k 는 seed+k)'),
         DeclareLaunchArgument('k_alpha', default_value=''),
@@ -151,7 +157,7 @@ def generate_launch_description():
         for name, conv in (('method', str), ('noise', str), ('waypoints', str), ('tag', str),
                            ('seed', int), ('k_alpha', float), ('v_ref', float), ('lookahead', float), ('max_time', float),
                            ('obs_lateral', float), ('w_omega', float), ('gamma', float),
-                           ('v_dead', _v_dead)):
+                           ('v_dead', _v_dead), ('margin_ref', str), ('margin_bound', str), ('meas_rate', float)):
             if arg(name):
                 over['waypoint_file' if name == 'waypoints' else name] = conv(arg(name))
         # 모든 방법이 같은 설정 (데드밴드 포함) 으로 돈다 (12-02부터 mrcbf, cccbf 도 데드밴드와 정지 후보를 쓴다)

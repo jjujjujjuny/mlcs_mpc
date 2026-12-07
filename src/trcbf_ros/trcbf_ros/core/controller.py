@@ -7,7 +7,8 @@ so what is tested offline is what runs on the car. Per tick at time t:
     2. every N = control_rate / meas_rate ticks: y_k from the mocap pose (+ seeded noise), EKF
        update. Counting ticks (not wall time) keeps the period fixed under timer jitter.
     3. margin (c, c_dot) at phase k/N of the measurement period (trcbf with margin only), so that
-       c reaches c_max exactly at the next update (Corollary 2)
+       c reaches c_max exactly at the next update (Corollary 2), and the reset reference psi_j
+       (margin_ref): a new period starts at every update with psi_j = B_j(xhat, c P) (core/margin.py)
     4. u_des = pure pursuit at xhat, its steering saturated to this tick's steering window
        (speed kept), so that the QP changes u only because of the obstacle rows
     5. u = safety filter (one row per obstacle + input set)
@@ -28,12 +29,13 @@ import numpy as np
 from trcbf_ros.core.ekf import MeasurementSource, PoseEKF
 from trcbf_ros.core.filter import ALPHA_FORMS, METHODS, Obstacle, SafetyFilter
 from trcbf_ros.core.frenet import ClosedPath
-from trcbf_ros.core.margin import UpdateMargin
+from trcbf_ros.core.margin import MARGIN_BOUNDS, MARGIN_REFS, ResetReference, UpdateMargin
 from trcbf_ros.core.model import (
     N_LIFT,
     N_STATE,
     lift,
     omega_to_steer,
+    p_dot_any,
     rear_to_point,
     steer_to_omega,
     unlift,
@@ -97,9 +99,13 @@ class Config:
     method: str = 'trcbf'              # none | nominal | trcbf | ball | mrcbf | cccbf | cccbf_eta (the last three need cvxpy)
     w_omega: float = 1.0               # steering cost weight: (v - v_des)^2 + w_omega (omega - omega_des)^2
     margin: bool = False               # trcbf: margin c(t) of Corollary 2 (False: c = 1); see README
+    margin_bound: str = 'v7'           # eta'_k of Lemma 2: v7 = min{(sqrt(rho eta) + sqrt(kappa eta_bar))^2,
+                                       # eta + eta_bar} (c_max 2.0), v6 = (sqrt(eta) + sqrt(kappa eta_bar))^2 (4.0)
+    margin_ref: str = 'compensated'    # reset reference psi with the margin: none | linear | compensated (margin.py)
     gamma: float = 0.95
     epsilon: float = 0.05
     kappa: float = 1.0                 # bound on kappa_k (Remark 2)
+    rho: float = 1.0                   # bound on rho_k (Lemma 2, v7; rho_k <= 1 always)
     k_alpha: float = 10.0              # alpha(B) = k_alpha B [1/s] (linear), its slope at B = 0 otherwise
     alpha_form: str = 'linear'         # linear | sat | sqrt (core/filter.py): the shape of alpha(B)
     alpha_a: float = 0.0               # sat: limit of alpha far away [m^2/s]; sqrt: alpha ~ alpha_a sqrt(B) [m/s]
@@ -162,6 +168,17 @@ class Config:
             raise ValueError(f'v_rev_max must be >= 0, got {self.v_rev_max}')
         if not (math.isfinite(self.v_dead) and 0.0 <= self.v_dead < self.v_max):
             raise ValueError(f'need 0 <= v_dead < v_max, got {self.v_dead}')
+        if self.margin_bound not in MARGIN_BOUNDS:
+            raise ValueError(f'margin_bound must be one of {MARGIN_BOUNDS}, got {self.margin_bound!r}')
+        if self.margin_ref not in MARGIN_REFS:
+            raise ValueError(f'margin_ref must be one of {MARGIN_REFS}, got {self.margin_ref!r}')
+        if self.margin and self.method == 'trcbf' and self.margin_ref != 'none' and self.alpha_form != 'linear':
+            # psi decays at the rate k_alpha (core/margin.py), which would bypass the cap of a nonlinear alpha
+            raise ValueError(f'margin_ref {self.margin_ref!r} is written for the linear alpha, got {self.alpha_form!r}')
+        for name in ('kappa', 'rho'):
+            v = getattr(self, name)
+            if not (math.isfinite(v) and 0.0 < v <= 1.0):
+                raise ValueError(f'{name} must be in (0, 1], got {v}')
         if self.alpha_form not in ALPHA_FORMS:
             raise ValueError(f'alpha_form must be one of {ALPHA_FORMS}, got {self.alpha_form!r}')
         if self.alpha_form != 'linear' and not (math.isfinite(self.alpha_a) and self.alpha_a > 0.0):
@@ -257,7 +274,10 @@ class TrcbfController:
         self.period = self.n_meas_ticks / cfg.control_rate
         use_margin = cfg.margin and cfg.method == 'trcbf'
         self.margin = UpdateMargin(int(cfg.eta_dof), N_STATE, cfg.gamma, cfg.epsilon, cfg.kappa,
-                                   self.period, enabled=use_margin)
+                                   self.period, enabled=use_margin, rho=cfg.rho, bound=cfg.margin_bound)
+        self.ref = (ResetReference(cfg.margin_ref, cfg.k_alpha)
+                    if use_margin and cfg.margin_ref != 'none' else None)
+        self.ref_tau0 = None
         self.eta = self.margin.eta
         n_th = 2 if cfg.lifted else 1  # (cos, sin) take the heading noise isotropically (ekf.py)
         self.Q = np.diag([cfg.q_pos, cfg.q_pos] + [cfg.q_theta] * n_th)
@@ -301,6 +321,25 @@ class TrcbfController:
         self.u_prev = np.zeros(2)
         self.delta_prev = 0.0
         self.n_meas = 1
+        self.ref_tau0 = None          # the reference starts its first period at the first step
+
+    def _start_reference(self, xhat, P, c, tau):
+        """New period of psi (core/margin.py) at time tau after the last update: b = B_j(xhat, c P) (= B_j(xhat, P)
+        right after an update, where c = 1); 'compensated' also needs dhat_j = B_j(xhat, c P) - B_j(xhat, c_max P_end),
+        P_end = P + rest P_dot the first-order prediction of P at the next update with the last input."""
+        cfg = self.cfg
+        rest = self.period - tau
+        b = np.array(self.filter.robust_values(xhat, c * P))
+        dhat = np.zeros_like(b)
+        if self.ref.kind == 'compensated' and rest > 0.0:
+            Qu = self.Q + abs(float(self.u_prev[0])) * self.Q_v
+            P_end = P + rest * p_dot_any(xhat, P, self.u_prev, Qu, cfg.d, cfg.lifted)
+            P_end = 0.5 * (P_end + P_end.T)
+            if np.linalg.eigvalsh(P_end)[0] > 0.0:
+                B_end = np.array(self.filter.robust_values(xhat, self.margin.c_max * P_end))
+                dhat = np.maximum(b - B_end, 0.0)
+        self.ref.start(b, dhat, rest)
+        self.ref_tau0 = tau
 
     def step(self, t, gt_rear, bench=False):
         """One control step at time t with the ground-truth rear-axle pose (x, y, yaw).
@@ -323,15 +362,21 @@ class TrcbfController:
             self.k_since = 0
             self.n_meas += 1
 
-        c, c_dot = self.margin(self.k_since / cfg.control_rate)
+        tau = self.k_since / cfg.control_rate
+        c, c_dot = self.margin(tau)
         xhat, P = self.ekf.xhat.copy(), self.ekf.P.copy()
+        psi = psi_dot = None
+        if self.ref is not None:
+            if measured or self.ref_tau0 is None:
+                self._start_reference(xhat, P, c, tau)
+            psi, psi_dot = self.ref(tau - self.ref_tau0)
         pose_hat, P3 = self.pose_estimate()
         u_nom, _, _ = self.pursuit.command(pose_hat)
         lo, hi = cfg.steer_window(self.delta_prev)
         delta_des = omega_to_steer(u_nom[0], u_nom[1], cfg.wheelbase)
         v_des = min(max(float(u_nom[0]), cfg.v_min), cfg.v_max)
         u_des = np.array([v_des, steer_to_omega(v_des, min(max(delta_des, lo), hi), cfg.wheelbase)])
-        res = self.filter.solve(u_des, xhat, P, c, c_dot, self.Q, lo, hi, self.Q_v)
+        res = self.filter.solve(u_des, xhat, P, c, c_dot, self.Q, lo, hi, self.Q_v, psi, psi_dot)
         if self.filter.method == 'trcbf' and c == 1.0:
             B_P = [i.B for i in res.obstacles]
         else:
@@ -386,6 +431,7 @@ class TrcbfController:
             row[f'Bc{j}'] = info.B                            # value the filter enforced (see filter.py)
             row[f'lam{j}'] = info.lam
             row[f'case{j}'] = info.case
+            row[f'psi{j}'] = 0.0 if psi is None else float(psi[j])  # reset reference (0 without it)
         return Step(speed=speed, delta=delta, feasible=res.feasible, row=row,
                     infos=res.obstacles)
 
