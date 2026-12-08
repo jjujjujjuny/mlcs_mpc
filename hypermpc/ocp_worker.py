@@ -36,6 +36,19 @@ ocp_worker.py — HyperMPC OCP 를 풀기만 하는 프로세스. hmpc_node 가 
   매 요청마다 지금 x 를 관측 기록에 넣고, 직전 해의 바퀴 속도·조향 궤적과 함께 네트워크로
   스테이지별 동역학 파라미터 (N+1, 30) 를 만든다 (hyper_params.py). 추론은 풀이 시간(ms)에
   포함하지 않지만 노드의 제한 시간 안에는 들어간다. 출력이 유한하지 않으면 상수 params 를 쓴다.
+
+■ 풀이 통계 CSV (--stats-csv, 풀이마다 한 줄. 열 이름이 바뀌면 예전 파일은 .old 로)
+
+  t [s 노드 시각], status, ms (풀이), sqp_iter, qp_iter, resolves (재시작 다시 풀기 수), slack_n_max [m],
+  s{k}·n{k} (스테이지 k 예측 s·n [m]), delay_ms (지연 보상으로 당긴 시간), age_ms (상태 나이),
+  dx0_s·dx0_n·dx0_mu (지연 보상이 옮긴 s [m]·n [m]·μ [rad])
+  ── 12-08 추가 (메인 PC 12-04 제안 1: 계획 입력 ↔ 파라미터 ↔ 액추에이터를 가르려고). k = 0, 10, 20, 30
+  wsref{k}·dref{k}  계획 명령 u_k: 바퀴 속도 명령 [m/s]·조향 명령 [rad]
+  ws{k}·d{k}        예측 상태 x_k 의 바퀴 속도 [m/s]·실제 조향 [rad] (HyperPM 이 다음 P 로 받는 계획)
+  vx{k}·r{k}        예측 무게중심 vx [m/s]·요레이트 [rad/s]
+  hyp_a             HyperPM 쓴 비율 (0 = 상수만, 1 = 네트워크만). 상수 모드는 늘 0
+  Dyf{k}·Dyr{k}     스테이지 k 에 넣은 앞·뒤 타이어 Dy (횡 정점 계수, 무차원)
+  BCDf{k}·BCDr{k}   앞·뒤 By·Cy·Dy (횡 원점 기울기 = 코너링 강성 계수, /rad). 상수 모드는 hmpc.yaml 값
 """
 import argparse
 import math
@@ -67,6 +80,7 @@ def read_exact(fd, n):
 # 통계 CSV 에 남길 예측 스테이지 (dt 0.033 이면 0.33 / 0.66 / 1.0 s 뒤). 젯슨 11-09: 벽에 닿기 전
 # 예측 n 과 실제 n 을 비교하려고. s 는 풀이의 s 그대로 (노드의 앵커 보정 전)
 STATS_STAGES = (0, 10, 20, 30)
+TIRE_F, TIRE_R = 10, 20     # params 30 개 = 차량 10 + 앞 타이어 10 + 뒤 타이어 10. 타이어 안에서 By 2, Cy 3, Dy 4
 # 지연 보상 (2026-11-10): 요청 끝에 [켬, 상태 측정 시각, 목표 시각, (시각, ws_ref, δ) × DELAY_HIST] 가 붙는다.
 #   켜져 있으면 풀기 직전에 그 명령들로 모델을 적분해 x0 를 측정 시각 → 목표 시각 (지금 + 예상 풀이) 로 당긴다.
 DELAY_HIST = 8
@@ -181,6 +195,9 @@ def main():
     else:
         print('동역학: 상수 파라미터 (hmpc.yaml)', flush=True)
     n_hyper, a_sum, ms_hyper = 0, 0.0, 0.0
+    used = 0.0
+    k_st = [min(k, N) for k in STATS_STAGES]
+    k_u = [min(k, N - 1) for k in STATS_STAGES]
     lbu = np.array([cfg['min_ws_ref'], -c['max_steer']])
     ubu = np.array([c['v_max'], c['max_steer']])
     # 조향 여유 (11-14): steer_plan_from 스테이지부터 조향 상한 × steer_plan_frac (1.0 = 끔)
@@ -248,7 +265,9 @@ def main():
     stats = None
     if a.stats_csv:
         header = ('t,status,ms,sqp_iter,qp_iter,resolves,slack_n_max,'
-                  + ','.join(f'{c}{k}' for k in STATS_STAGES for c in ('s', 'n')) + ',delay_ms,age_ms,dx0_s,dx0_n,dx0_mu\n')
+                  + ','.join(f'{c}{k}' for k in STATS_STAGES for c in ('s', 'n')) + ',delay_ms,age_ms,dx0_s,dx0_n,dx0_mu,'
+                  + ','.join(f'{c}{k}' for k in STATS_STAGES for c in ('wsref', 'dref', 'ws', 'd', 'vx', 'r')) + ',hyp_a,'
+                  + ','.join(f'{c}{k}' for k in STATS_STAGES for c in ('Dyf', 'Dyr', 'BCDf', 'BCDr')) + '\n')
         if os.path.exists(a.stats_csv):
             with open(a.stats_csv) as f:
                 old = f.readline()
@@ -343,7 +362,13 @@ def main():
             stats.write(f'{t_req:.4f},{int(st)},{ms:.2f},{solve_stat(solver, "sqp_iter")},'
                         f'{solve_stat(solver, "qp_iter")},{n_resolve},{slack_n_max(solver, N, cfg):.4f},'
                         + ','.join(f'{xs[min(k, N), 0]:.4f},{xs[min(k, N), 1]:.4f}' for k in STATS_STAGES)
-                        + f',{d_pred * 1000:.1f},{age * 1000:.1f},{dx0[0]:.4f},{dx0[1]:.4f},{dx0[2]:.4f}\n')
+                        + f',{d_pred * 1000:.1f},{age * 1000:.1f},{dx0[0]:.4f},{dx0[1]:.4f},{dx0[2]:.4f},'
+                        + ','.join(f'{u[0]:.4f},{u[1]:.4f},{xk[7]:.4f},{xk[8]:.4f},{xk[3]:.4f},{xk[5]:.4f}'
+                                   for u, xk in zip((solver.get(k, 'u') for k in k_u), xs[k_st]))
+                        + f',{used:.3f},'
+                        + ','.join(f'{p[TIRE_F + 4]:.4f},{p[TIRE_R + 4]:.4f},{p[TIRE_F + 2] * p[TIRE_F + 3] * p[TIRE_F + 4]:.4f},'
+                                   f'{p[TIRE_R + 2] * p[TIRE_R + 3] * p[TIRE_R + 4]:.4f}' for p in P_k[k_st])
+                        + '\n')
 
 
 if __name__ == '__main__':
