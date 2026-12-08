@@ -21,7 +21,7 @@
 #     logs                로그 파일들 tail -F (연결 하나로 계속)
 #     set <키> <값>       race.yaml 값 바꾸기 (map track v_max hyper_model obstacles log loc_odom map_pin vel_source friction steer_plan_frac wall_margin wall_margin_inner steer_gain delay_comp act_delay)
 #     start bench|race|mapping|manual|pathrec
-#     start trcbf|trcbf_bench <method> <v_ref> <lookahead> [시나리오|-] [reverse:=… v_dead:=… qv:=… k_alpha:=… gamma:=… noise:=iso|aniso]
+#     start trcbf|trcbf_bench <method> <v_ref> <lookahead> [시나리오|-] [reverse:=… v_dead:=… qv:=… k_alpha:=… gamma:=… noise:=iso|aniso margin:=true|false]
 #                                                                       TRCBF / pure pursuit (drive.sh trcbf)
 #     int                 tmux 'race' 에 Ctrl+C (drive.sh 가 정리하며 내린다)
 #     stop                drive.sh stop + tmux 세션 정리 (강제)
@@ -216,11 +216,12 @@ start)
                     reverse:=true|reverse:=false|qv:=true|qv:=false) ;;
                     gamma:=0.95|gamma:=0.99) ;;
                     noise:=iso|noise:=aniso) ;;
+                    margin:=true|margin:=false) ;;
                     v_dead:=*|k_alpha:=*)
                         x="${a#*:=}"
                         [[ "$x" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v x="$x" 'BEGIN{exit !(x <= 20)}' \
                             || { echo "✗ $a (숫자)"; exit 1; } ;;
-                    *) echo "✗ trcbf 인자: $a (reverse qv v_dead k_alpha gamma noise 만)"; exit 1 ;;
+                    *) echo "✗ trcbf 인자: $a (reverse qv v_dead k_alpha gamma noise margin 만)"; exit 1 ;;
                 esac
                 tx="$tx $a"
                 case "$a" in        # 로그 tag 에 기본 (조합 C) 과 다른 것만
@@ -230,6 +231,7 @@ start)
                     k_alpha:=*)     [[ "${a#*:=}" =~ ^1(\.0*)?$ ]] || tt="${tt}_ka${a#*:=}" ;;
                     gamma:=0.99)    tt="${tt}_g99" ;;
                     noise:=aniso)   tt="${tt}_aniso" ;;
+                    margin:=true)   tt="${tt}_margin" ;;
                 esac
             done
             [[ "$ts" =~ ^[a-z0-9_]*$ ]] || { echo "✗ scenario: $ts"; exit 1; }

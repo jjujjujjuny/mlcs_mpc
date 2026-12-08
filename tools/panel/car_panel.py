@@ -562,6 +562,10 @@ class Panel(QtWidgets.QWidget):
                          ('12-02 후보 ② 0.75 m/s, k_alpha 3', 'P2'),
                          ('12-02 후보 ③ 1.0 m/s, k_alpha 3', 'P3'),
                          ('12-02 후보 ④ 1.5 m/s, k_alpha 5 (side030 에서 시뮬 20 번 중 4~5 번 정지)', 'P4'),
+                         ('12-07 A0 — 1.0 m/s, k_alpha 3, margin 끔', 'A0'),
+                         ('12-07 A1 — 1.0 m/s, k_alpha 3, margin 켬', 'A1'),
+                         ('12-07 B0 — 1.5 m/s, k_alpha 5, margin 끔', 'B0'),
+                         ('12-07 B1 — 1.5 m/s, k_alpha 5, margin 켬', 'B1'),
                          ('11-30 — 0.5 m/s, 후진, 데드밴드 끔, 상수 Q, k_alpha 10 (r_car 는 0.32)', '1130'),
                          ('직접 (아래 칸을 손으로 바꿈)', '')]:
             self.tc_combo.addItem(lab, key)
@@ -599,11 +603,16 @@ class Panel(QtWidgets.QWidget):
                                  'aniso = 차체 기준 앞뒤 σ_par 0.15 m · 옆 σ_perp 0.03 m')
         opt.addWidget(QtWidgets.QLabel('noise'))
         opt.addWidget(self.tc_noise)
+        # 12-07: update margin (Corollary 2) — TRCBF (method trcbf) 에만. 켜면 로그 tag 에 _margin
+        self.tc_margin = QtWidgets.QCheckBox('margin')
+        self.tc_margin.setToolTip('margin:=true — 측정 사이에 신뢰 타원을 c(t) 배 (1 → c_max 2.0) 로 키운다 (12-07, v7 / ψ exp)\n'
+                                  'TRCBF (method trcbf) 에만 있다. 거치대에서 로그 c 가 1→2 로 오르고 psi0 이 찍히는지 먼저 본다')
+        opt.addWidget(self.tc_margin)
         opt.addStretch(1)
         g.addLayout(opt, 3, 0, 1, 6)
         self._tc_setting = False
         self.tc_combo.currentIndexChanged.connect(self._tc_apply_combo)
-        for w in (self.tc_rev, self.tc_db, self.tc_qv):
+        for w in (self.tc_rev, self.tc_db, self.tc_qv, self.tc_margin):
             w.toggled.connect(self._tc_manual)
         self.tc_ka.valueChanged.connect(self._tc_manual)
         self.tc_v.valueChanged.connect(self._tc_manual)
@@ -626,7 +635,12 @@ class Panel(QtWidgets.QWidget):
         'P2': (0.75, True, True, True, 3.0),
         'P3': (1.0, True, True, True, 3.0),
         'P4': (1.5, True, True, True, 5.0),
+        'A0': (1.0, True, True, True, 3.0),      # 12-07 margin 켜고 끄기 (src/trcbf_ros README 실차 세션)
+        'A1': (1.0, True, True, True, 3.0),
+        'B0': (1.5, True, True, True, 5.0),
+        'B1': (1.5, True, True, True, 5.0),
     }
+    TC_MARGIN = {'A1': True, 'B1': True}       # 조합이 margin 을 정한다 (나머지는 끔)
 
     def _tc_apply_combo(self, *_):
         c = self.TC_COMBOS.get(self.tc_combo.currentData())
@@ -639,6 +653,7 @@ class Panel(QtWidgets.QWidget):
         self.tc_db.setChecked(db)
         self.tc_qv.setChecked(qv)
         self.tc_ka.setValue(ka)
+        self.tc_margin.setChecked(self.TC_MARGIN.get(self.tc_combo.currentData(), False))
         self._tc_setting = False
 
     def _tc_manual(self, *_):
@@ -654,7 +669,8 @@ class Panel(QtWidgets.QWidget):
                 f'k_alpha:={self.tc_ka.value():g}',
                 f'v_dead:={0.105 if self.tc_db.isChecked() else 0}',
                 f'gamma:={self.tc_gamma.currentText()}',
-                f'noise:={self.tc_noise.currentText()}']
+                f'noise:={self.tc_noise.currentText()}',
+                f'margin:={str(self.tc_margin.isChecked()).lower()}']
 
     def _tc_fill_scen(self, names):
         cur = self.tc_scen.currentData() if self.tc_scen.count() else 'side040'
@@ -672,6 +688,8 @@ class Panel(QtWidgets.QWidget):
         if m in ('mrcbf', 'cccbf', 'cccbf_eta') and not getattr(self, 'tc_cvxpy', True):
             return self.warn(f'{m} 는 젯슨에 cvxpy·clarabel 이 있어야 해요 (지금 없음).\n'
                              '젯슨에서: python3 -m pip install --user cvxpy clarabel "numpy<2"')
+        if self.tc_margin.isChecked() and m != 'trcbf':
+            return self.warn(f'margin 은 TRCBF (method trcbf) 에만 있어요 (지금 {m}). margin 을 끄거나 method 를 trcbf 로.')
         opts = self._tc_opts(m)
         if not bench and not self.ask(f'★ 실제로 달립니다 — TRCBF method {m}, v_ref {v:.2f}, lookahead {l:.2f}, 장애물 {sc or "기본"}\n'
                                       f'{self.tc_combo.currentText()}\n{" ".join(opts)}\n\n'
