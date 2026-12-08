@@ -10,7 +10,7 @@ IDX = dict(By_f=12, Cy_f=13, Dy_f=14, By_r=22, Cy_r=23, Dy_r=24)
 N = 60
 def dy(p):  return p[:, 14], p[:, 24], p[:, 12] * p[:, 13] * p[:, 14], p[:, 22] * p[:, 23] * p[:, 24]
 rows = []
-for st, nm in (('132235', 'M_1203 (a)'), ('132632', 'M_1203 (b)')):
+for st, nm in (('132235', 'M_1203 (a)'), ('132632', 'M_1203 (b)'), ('140543', 'M_1203 (c)'), ('140921', 'M_1203 (d)')):
     s, d = load(st)
     hs = HyperStage('/home/user/Desktop/hypermpc/mlcs_mpc/data/hyper/M_1203.npz', N, DT, H45, v_min=1.0, blend=0.5)
     t = s.t.values

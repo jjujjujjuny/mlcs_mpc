@@ -12,12 +12,13 @@ rv.font()
 T = rv.load_track('megalab_wide3')
 res = pickle.load(open('out/_res.pkl', 'rb'))
 for r in res: r['T'] = T
-R59 = [r for r in res if r['vmax'] == 5.9 and C.MNAME[r['stamp']] in ('M_1203', '상수')]
-COL = {'M_1203': '#1f77b4', '상수': '#e67e22'}
-LS = {'1204_142046': '-', '1208_132235': ':', '1208_132632': '-', '1204_141845': '-', '1208_132446': '-'}
+R59 = [r for r in res if r['vmax'] == 5.9 and (C.MNAME[r['stamp']] in ('M_1203', '상수') or r['stamp'] == '1208_140722')]
+COL = {'M_1203': '#1f77b4', '상수': '#e67e22', 'N_1204': '#2ca02c'}
+import collections
+LS = collections.defaultdict(lambda: '-', {'1208_132235': ':', '1208_140543': '--', '1208_140921': '-.'})
 
 # 1. 랩타임
-fig, ax = plt.subplots(figsize=(10, 5))
+fig, ax = plt.subplots(figsize=(13, 5.2))
 x = 0; xt, xl = [], []
 for day in ('1204', '1208'):
     for r in [q for q in R59 if q['stamp'].startswith(day)]:
@@ -29,13 +30,13 @@ for day in ('1204', '1208'):
         ax.plot([x - 0.3, x + 0.3], [np.median(lt)] * 2, c=COL[m], lw=2.5)
         ax.text(x, 4.86, f"n={len(lt)}" + (f"\n(+{r['n_mocap']} mocap 끊김)" if r['n_mocap'] else ''), ha='center', fontsize=8)
         xt.append(x); xl.append(f"{m}\n{r['stamp']}"); x += 1
+    if day == '1204': sep = x - 0.2
     x += 0.6
 ax.set_xticks(xt); ax.set_xticklabels(xl, fontsize=8.5)
 ax.set_ylim(4.8, 6.6); ax.set_ylabel('플라잉 랩타임 [s]'); ax.grid(alpha=0.25, axis='y')
-ax.axvline(1.8, c='#999', lw=0.8, ls='--'); ax.text(0.5, 6.5, '12-04', ha='center'); ax.text(3.6, 6.5, '12-08 (A B A)', ha='center')
+ax.axvline(sep, c='#999', lw=0.8, ls='--'); ax.text(0.5, 6.5, '12-04', ha='center'); ax.text(sep + 3.2, 6.5, '12-08 (13:22~13:28 M 상수 M, 14:05~14:11 M N M)', ha='center')
 h, l = ax.get_legend_handles_labels(); ax.legend(h[:1], l[:1], loc='upper right', fontsize=8)
-ax.set_title('wide3 v_max 5.9: M_1203 (파랑) vs 상수 (주황). 굵은 선 = 중앙값\n'
-             '날짜 블록 평균 차 −0.21 s (붕괴 랩 빼면 −0.15 s), 랩 단위 순열 p 0.001~0.006, M run 3 개 모두 같은 날 상수보다 빠름', fontsize=9.5)
+ax.set_title(os.environ.get('LT_TITLE', 'wide3 v_max 5.9'), fontsize=9.5)
 fig.tight_layout(); fig.savefig(f'{OUT}/laptime.png', dpi=120); plt.close(fig)
 
 # 2. 궤적
@@ -79,20 +80,21 @@ fig.suptitle('랩 평균 속도·횡위치 (굵은 선 = 12-08, 옅은 선 = 12-
 fig.tight_layout(); fig.savefig(f'{OUT}/speed_n_vs_s.png', dpi=110); plt.close(fig)
 
 # 4. 첫 코너 계획 vs 실제
-RUNS = {'132235': 'M_1203 (132235)', '132446': '상수 (132446)', '132632': 'M_1203 (132632)'}
-C3 = {'132235': '#7fb3e0', '132446': '#e67e22', '132632': '#1f77b4'}
+from q2 import RUNS as _R
+RUNS = {k: f'{v} ({k})' for k, v in _R.items()}
+C3 = {'132235': '#7fb3e0', '132446': '#e67e22', '132632': '#1f77b4', '140543': '#08519c', '140921': '#6baed6', '140722': '#2ca02c'}
 fig, axs = plt.subplots(2, 2, figsize=(14, 9.5))
 S = {}
 for st in RUNS:
     s, _ = load(st)
     S[st] = s[(s.sm > -1.0) & (s.sm < 2.5) & s.valid & (s.vx_kf0 > 1.0) & ~s.near_col]
-ax = axs[0, 0]; w = 0.25
+ax = axs[0, 0]; w = 0.8 / len(RUNS)
 for j, st in enumerate(RUNS):
     q = S[st]; v = [100 * (q[f'n{k}'] - q[f'n_act{k}']).mean() for k in (10, 20, 30)]
-    ax.bar(np.arange(3) + (j - 1) * w, v, w, color=C3[st], label=RUNS[st])
+    ax.bar(np.arange(3) + (j - (len(RUNS) - 1) / 2) * w, v, w, color=C3[st], label=RUNS[st])
 ax.set_xticks(range(3)); ax.set_xticklabels(['0.33 s 뒤', '0.66 s 뒤', '1.0 s 뒤'])
 ax.set_ylabel('계획 n − 실제 n [cm] (+ = 계획이 안쪽 = 낙관)'); ax.legend(fontsize=8); ax.grid(alpha=0.25, axis='y')
-ax.set_title('① 첫 코너 진입 (s −1 ~ 2.5) 낙관: M 은 상수의 2.6~4 배', fontsize=10)
+ax.set_title('① 첫 코너 진입 (s −1 ~ 2.5) 계획 낙관', fontsize=10)
 ax = axs[0, 1]
 q2b = pd.read_pickle('q2b.pkl'); g = q2b[q2b.entry]
 ks = np.array([0, 10, 20, 30]) * DT
@@ -109,11 +111,10 @@ lab = ['조향 계획 δ(0.33s)', '조향 실제 δ(0.33s)', 'ay 계획', 'ay �
 for j, st in enumerate(RUNS):
     q = S[st]
     v = [q.d10.mean() * 10, q.dl_act10.mean() * 10, (q.r10 * q.vx10).mean(), (q.r_act10 * q.vx_act10).mean(), q.vx_kf0.mean()]
-    ax.bar(np.arange(5) + (j - 1) * w, v, w, color=C3[st], label=RUNS[st])
+    ax.bar(np.arange(5) + (j - (len(RUNS) - 1) / 2) * w, v, w, color=C3[st], label=RUNS[st])
 ax.set_xticks(range(5)); ax.set_xticklabels(['조향 계획\nδ₁₀ ×10 [rad]', '조향 실제\nδ(t+0.33) ×10', 'ay 계획\n[m/s²]', 'ay 실제\n[m/s²]', '진입 속도\n[m/s]'], fontsize=8.5)
 ax.grid(alpha=0.25, axis='y'); ax.legend(fontsize=8)
-ax.set_title('③ 조향은 계획만큼 들어갔다 (액추에이터 (c) 아님). 계획 ay 는 M 이 5.1~5.2, 실제 4.1~4.6\n'
-             '상수는 계획 4.30 / 실제 4.25 로 맞다', fontsize=10)
+ax.set_title('③ 조향은 계획만큼 들어갔다 (액추에이터 (c) 아님). HyperPM 은 계획 ay > 실제, 상수는 맞다', fontsize=10)
 ax = axs[1, 1]
 for st in RUNS:
     q = S[st]

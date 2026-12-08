@@ -5,7 +5,8 @@ hc = importlib.util.module_from_spec(_sp); _sp.loader.exec_module(hc)
 TR = hc.Track('/home/user/Desktop/hypermpc/mlcs_mpc/lab_map/data/tracks/megalab_wide3/prep_megalab_wide3.csv'); LEN = TR.length
 L, DT = 0.33, 0.033
 MC, MA = [0, .2, .3, .4], [0, .2021, .2972, .3776]
-RUNS = {'132235': 'M_1203 (a)', '132446': '상수', '132632': 'M_1203 (b)'}
+RUNS = {'132235': 'M_1203 (a)', '132446': '상수', '132632': 'M_1203 (b)', '140543': 'M_1203 (c)', '140921': 'M_1203 (d)', '140722': 'N_1204'}
+TAG = {'132446': 'con_v59', '140543': 'con_v59'}   # ★ 태그 ≠ 조건: 140543 은 M_1203
 
 def steer_real(t, cmd):
     """명령 조향 (act 단위) → 서보 20 ms 지연 + 2.5 rad/s (로우레벨 12-04 모델)"""
@@ -17,7 +18,7 @@ def steer_real(t, cmd):
     return tt, d
 
 def load(stamp):
-    tag = 'con_v59' if stamp == '132446' else 'hpm_v59'
+    tag = TAG.get(stamp, 'hpm_v59')
     s = pd.read_csv(f'data/logs/20261208_{stamp}_{tag}_solve_stats.csv')
     d = pd.read_csv(f'data/drive_20261208_{stamp}_{tag}.csv')
     d = d[np.isfinite(d.stamp)]

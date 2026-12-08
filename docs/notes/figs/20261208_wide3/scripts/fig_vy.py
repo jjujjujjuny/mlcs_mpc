@@ -6,7 +6,7 @@ from run_viz import plt
 from q2 import load, RUNS
 rv.font()
 LR, L = 0.1537, 0.33
-C3 = {'132235': '#7fb3e0', '132446': '#e67e22', '132632': '#1f77b4'}
+C3 = {'132235': '#7fb3e0', '132446': '#e67e22', '132632': '#1f77b4', '140543': '#08519c', '140921': '#6baed6', '140722': '#2ca02c'}
 fig, axs = plt.subplots(1, 2, figsize=(14, 5.2))
 pts = []
 for st, nm in RUNS.items():
@@ -39,5 +39,5 @@ mx = max(p[0] for p in pts) + 3
 axs[1].plot([0, mx], [0, mx], c='#888', ls=':', label='y = x')
 axs[1].set_xlabel('(MPC vy − 실제 vy) × 0.33 s [cm]  — 상태 가정 오차만으로 생기는 횡 어긋남')
 axs[1].set_ylabel('0.33 s 뒤 계획 n − 실제 n [cm]'); axs[1].grid(alpha=0.25); axs[1].legend(fontsize=7.5)
-axs[1].set_title('계획 낙관 ≈ 옆미끄럼 상태 오차 (run·구간 6 점 모두)\n(○ 첫 코너 진입, □ s 4~9)', fontsize=10)
+axs[1].set_title('계획 낙관 ≈ 옆미끄럼 상태 오차 (run·구간 모든 점)\n(○ 첫 코너 진입, □ s 4~9)', fontsize=10)
 fig.tight_layout(); fig.savefig('figs/vy_state_error.png', dpi=110)
