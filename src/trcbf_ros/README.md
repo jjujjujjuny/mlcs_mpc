@@ -27,6 +27,102 @@ launch 는 mlcs_mpc `track_viz` 에도 같은 `state_ref` 를 넘겨, RViz 의 �
 새 지시는 이 절의 맨 위에 쌓는다. 항목마다 무엇을 몇 번, 어떤 순서로 돌릴지만 적고, 설정의 뜻은 아래 "설정" 절에 있다.
 로그는 지금처럼 `data/runs/runs_<날짜>_trcbf.tar.gz` 로 올린다.
 
+### 2026-12-18 작성 — 최종 세션: 방법 비교 (arc015) 와 margin (side030), 40 run
+
+보일 것은 두 가지다.
+- 실험 1: TRCBF 는 MR-CBF 보다 장애물에 더 가까이 지나가면서도 안전 원에 들어가지 않는다. 같은 신뢰 타원을 쓰는
+  CC-CBF η 는 안전 원에 들어간다.
+- 실험 2: margin 을 켜면 측정 update 순간에도 B 가 음수로 떨어지지 않는다. 12-08 에는 4 번 대 0 번이라 약했다.
+  같은 설정을 8 run 씩 더 돌려 12-08 run (코드 같음) 과 합친다.
+
+**시작 전**
+
+- 12-07 때처럼 젯슨의 `~/mlcs_mpc` (`main`) 에 `trcbf` 를 합치고 (`git pull && git merge origin/trcbf`) 빌드한다:
+  `cd ~/f1tenth_ws && colcon build --symlink-install --packages-select trcbf_ros && source install/setup.bash`.
+  trcbf_ros 코드는 12-07 이후 바뀌지 않았다.
+- 젯슨에 띄운 다른 프로그램을 모두 끈다: `./drive.sh quiet`.
+- 거치대에서 margin 을 확인한다: `./drive.sh trcbf bench:=true margin:=true`. 로그의 `c` 가 측정 사이에 1 → 2 로 오르면 된다.
+- 사진 두 장을 찍는다: 차 한 장 (mocap 마커가 보이게), 트랙 전체 한 장.
+- 바닥에 장애물 원 (arc015) 을 표시한다: 중심은 mocap 좌표 (0.03, 0.25) m, 반지름 0.8 m.
+  반짝이는 재료 (은색 테이프, 호일, 광택지) 는 mocap 이 마커로 잘못 볼 수 있으니 쓰지 않는다.
+- 휴대폰을 높이 고정해 장애물 원과 그 옆 경로가 다 보이게 두고, 세션 전체를 녹화한다. 녹화를 시작하면 휴대폰 시계를
+  한 번 화면에 비춘다 (로그 시각과 맞추기 위해).
+
+**run 하나**
+
+1. 아래 명령을 하나 친다. 제어판은 `v_ref`, `lookahead` 만 넘기므로 명령은 `./drive.sh trcbf ...` 로 직접 친다.
+2. 조이스틱 B (또는 다른 터미널에서 `./drive.sh go`) 로 출발한다.
+3. 같은 출발점에서 8 바퀴 (약 75 s) 를 돈다.
+4. 조이스틱으로 세운 뒤 `./drive.sh halt`, launch 터미널에서 Ctrl+C.
+
+8 바퀴를 못 채우면 같은 명령으로 다시 돌린다. run 마다 launch 를 새로 띄운다 (한 launch 에서 다시 출발하면 seed 가
+1 씩 올라간다). `seed` 는 비교하는 쪽들이 같은 noise 를 받도록 맞춘 것이니 바꾸지 않는다.
+
+**실험 1. 방법 비교 (24 run)**
+
+```
+# aniso (앞뒤 15 cm, 옆 3 cm)
+1   ./drive.sh trcbf scenario:=arc015 method:=trcbf noise:=aniso seed:=1 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=AT
+2   ./drive.sh trcbf scenario:=arc015 method:=mrcbf noise:=aniso seed:=1 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=AM
+3   ./drive.sh trcbf scenario:=arc015 method:=cccbf_eta noise:=aniso seed:=1 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=AC
+4   ./drive.sh trcbf scenario:=arc015 method:=trcbf noise:=aniso seed:=2 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=AT
+5   ./drive.sh trcbf scenario:=arc015 method:=mrcbf noise:=aniso seed:=2 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=AM
+6   ./drive.sh trcbf scenario:=arc015 method:=cccbf_eta noise:=aniso seed:=2 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=AC
+7   ./drive.sh trcbf scenario:=arc015 method:=trcbf noise:=aniso seed:=3 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=AT
+8   ./drive.sh trcbf scenario:=arc015 method:=mrcbf noise:=aniso seed:=3 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=AM
+9   ./drive.sh trcbf scenario:=arc015 method:=cccbf_eta noise:=aniso seed:=3 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=AC
+10  ./drive.sh trcbf scenario:=arc015 method:=trcbf noise:=aniso seed:=4 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=AT
+11  ./drive.sh trcbf scenario:=arc015 method:=mrcbf noise:=aniso seed:=4 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=AM
+12  ./drive.sh trcbf scenario:=arc015 method:=cccbf_eta noise:=aniso seed:=4 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=AC
+
+# iso (5 cm)
+13  ./drive.sh trcbf scenario:=arc015 method:=trcbf noise:=iso seed:=1 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=IT
+14  ./drive.sh trcbf scenario:=arc015 method:=mrcbf noise:=iso seed:=1 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=IM
+15  ./drive.sh trcbf scenario:=arc015 method:=cccbf_eta noise:=iso seed:=1 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=IC
+16  ./drive.sh trcbf scenario:=arc015 method:=trcbf noise:=iso seed:=2 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=IT
+17  ./drive.sh trcbf scenario:=arc015 method:=mrcbf noise:=iso seed:=2 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=IM
+18  ./drive.sh trcbf scenario:=arc015 method:=cccbf_eta noise:=iso seed:=2 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=IC
+19  ./drive.sh trcbf scenario:=arc015 method:=trcbf noise:=iso seed:=3 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=IT
+20  ./drive.sh trcbf scenario:=arc015 method:=mrcbf noise:=iso seed:=3 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=IM
+21  ./drive.sh trcbf scenario:=arc015 method:=cccbf_eta noise:=iso seed:=3 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=IC
+22  ./drive.sh trcbf scenario:=arc015 method:=trcbf noise:=iso seed:=4 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=IT
+23  ./drive.sh trcbf scenario:=arc015 method:=mrcbf noise:=iso seed:=4 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=IM
+24  ./drive.sh trcbf scenario:=arc015 method:=cccbf_eta noise:=iso seed:=4 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=IC
+```
+
+aniso 1~3 번 뒤 확인: aniso 를 1.5 m/s 로 돌리는 것은 처음이다. 1~3 번 중 하나라도 장애물을 못 지나가고 멈추거나
+QP infeasible 로 끝나면, 1~12 번을 모두 `v_ref:=1.0 lookahead:=0.83 k_alpha:=3` 으로 바꿔 처음부터 돌린다.
+
+**실험 2. margin (16 run)**
+
+12-08 B0·B1 과 같은 설정이다. margin 끔과 켬을 번갈아 돌린다.
+
+```
+25  ./drive.sh trcbf scenario:=side030 method:=trcbf noise:=iso seed:=1 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=M0
+26  ./drive.sh trcbf scenario:=side030 method:=trcbf noise:=iso seed:=1 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 margin:=true tag:=M1
+27  ./drive.sh trcbf scenario:=side030 method:=trcbf noise:=iso seed:=2 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=M0
+28  ./drive.sh trcbf scenario:=side030 method:=trcbf noise:=iso seed:=2 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 margin:=true tag:=M1
+29  ./drive.sh trcbf scenario:=side030 method:=trcbf noise:=iso seed:=3 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=M0
+30  ./drive.sh trcbf scenario:=side030 method:=trcbf noise:=iso seed:=3 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 margin:=true tag:=M1
+31  ./drive.sh trcbf scenario:=side030 method:=trcbf noise:=iso seed:=4 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=M0
+32  ./drive.sh trcbf scenario:=side030 method:=trcbf noise:=iso seed:=4 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 margin:=true tag:=M1
+33  ./drive.sh trcbf scenario:=side030 method:=trcbf noise:=iso seed:=5 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=M0
+34  ./drive.sh trcbf scenario:=side030 method:=trcbf noise:=iso seed:=5 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 margin:=true tag:=M1
+35  ./drive.sh trcbf scenario:=side030 method:=trcbf noise:=iso seed:=6 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=M0
+36  ./drive.sh trcbf scenario:=side030 method:=trcbf noise:=iso seed:=6 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 margin:=true tag:=M1
+37  ./drive.sh trcbf scenario:=side030 method:=trcbf noise:=iso seed:=7 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=M0
+38  ./drive.sh trcbf scenario:=side030 method:=trcbf noise:=iso seed:=7 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 margin:=true tag:=M1
+39  ./drive.sh trcbf scenario:=side030 method:=trcbf noise:=iso seed:=8 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 tag:=M0
+40  ./drive.sh trcbf scenario:=side030 method:=trcbf noise:=iso seed:=8 v_ref:=1.5 lookahead:=0.99 k_alpha:=5 margin:=true tag:=M1
+```
+
+margin 켠 run 은 로그 파일 이름에 `_ct` 가 붙는다. 안 붙어 있으면 margin 이 꺼진 채 돈 것이니 다시 돌린다.
+
+**끝나고**
+
+- `~/mlcs_data/trcbf/` 의 로그를 `trcbf` 브랜치에 `data/runs/runs_<날짜>_trcbf.tar.gz` 로 올린다.
+- 다시 돌린 run 이나 이상했던 run 은 시각과 함께 적어 둔다.
+
 ### 2026-12-07 작성 — margin 켜고 끄기 (TRCBF)
 
 준비: 젯슨의 `~/mlcs_mpc` (`main`) 에 지금까지처럼 `trcbf` 브랜치를 합친다
