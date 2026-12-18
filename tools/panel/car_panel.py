@@ -651,6 +651,7 @@ class Panel(QtWidgets.QWidget):
         g.addWidget(QtWidgets.QLabel('실험'), 4, 0)
         g.addLayout(ex, 4, 1, 1, 5)
         self.tc_exp.currentIndexChanged.connect(self._tc_apply_exp)
+        self.tc_exp.activated.connect(self._tc_apply_exp)   # 같은 번호를 다시 골라도 칸을 다시 채운다 (12-18)
         self.tc_slow.toggled.connect(self._tc_apply_exp)
         g.addWidget(self.b_tc_bench, 5, 0, 1, 3)
         g.addWidget(self.b_tc_run, 5, 3, 1, 3)
@@ -678,13 +679,18 @@ class Panel(QtWidgets.QWidget):
         if not n:
             return
         e = self._exp_spec(n)
+        def pick(cb, text=None, data=None):
+            i = cb.findData(data) if data is not None else cb.findText(text)
+            if i < 0:
+                self.warn(f'실험 {n} 번: {text or data} 를 목록에서 못 찾았어요 (젯슨 목록 새로고침 후 다시)')
+                return False
+            cb.setCurrentIndex(i)
+            return True
         self._tc_setting = True
-        self.tc_method.setCurrentText(e['method'])
-        i = self.tc_scen.findData(e['scen'])
-        if i >= 0:
-            self.tc_scen.setCurrentIndex(i)
-        self.tc_noise.setCurrentText(e['noise'])
-        self.tc_gamma.setCurrentText('0.95')
+        pick(self.tc_method, e['method'])
+        pick(self.tc_scen, data=e['scen'])
+        pick(self.tc_noise, e['noise'])
+        pick(self.tc_gamma, '0.95')
         self.tc_v.setValue(e['v'])
         self.tc_l.setValue(e['l'])
         self.tc_ka.setValue(e['ka'])
