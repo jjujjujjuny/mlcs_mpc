@@ -622,9 +622,100 @@ class Panel(QtWidgets.QWidget):
         self.b_tc_run = self._btn('TRCBF 주행', lambda: self.start_trcbf(False), RED,
                                   tip='drive.sh trcbf — 실제 주행. 출발은 조이스틱 B (또는 위 "출발")\n'
                                       '정지는 START → "정지 (Ctrl+C)". 로그 ~/mlcs_data/trcbf/')
-        g.addWidget(self.b_tc_bench, 4, 0, 1, 3)
-        g.addWidget(self.b_tc_run, 4, 3, 1, 3)
+        # 12-18: HAN 연구원님 최종 세션 지시 (src/trcbf_ros README) — 실험 번호를 고르면 모든 칸을 그 명령대로 채운다
+        self.tc_exp = nofocus(QtWidgets.QComboBox())
+        self.tc_exp.addItem('12-18 실험 — 고르지 않음', 0)
+        for n in range(1, len(self.EXP_1218) + 1):
+            self.tc_exp.addItem(self._exp_label(n), n)
+        self.tc_exp.setToolTip('src/trcbf_ros README 2026-12-18 절의 번호 1~40.\n'
+                               '고르면 method·장애물·noise·v_ref·lookahead·k_alpha·margin·seed·tag 를 그 명령대로 채운다.\n'
+                               '주행 시작 때 칸이 그 번호와 다르면 경고한다. run 마다 launch 를 새로 띄운다 (제어판은 늘 새로 띄움)')
+        self.tc_slow = QtWidgets.QCheckBox('aniso 1.0 m/s 대체')
+        self.tc_slow.setToolTip('README: aniso 1~3 번 중 하나라도 멈추거나 infeasible 이면 1~12 번을 모두\n'
+                                'v_ref 1.0 · lookahead 0.83 · k_alpha 3 으로 처음부터. 켜면 1~12 번이 그 값으로 채워진다')
+        self.tc_seed = QtWidgets.QSpinBox()
+        self.tc_seed.setRange(0, 99)
+        self.tc_seed.setToolTip('seed:= — noise seed. 비교하는 쪽들이 같은 noise 를 받게 맞춘 값이라 실험 번호대로 둔다')
+        self.tc_tag = QtWidgets.QLineEdit()
+        self.tc_tag.setMaxLength(12)
+        self.tc_tag.setPlaceholderText('tag (예 AT)')
+        self.tc_tag.setToolTip('tag:= — 로그 이름 앞머리 (영문·숫자·_). 실제 tag = e<번호>_<tag>_<장면>_<method>_v_L_… (제어판이 붙임)')
+        self.b_tc_next = self._btn('다음 번호 ▶', self._tc_exp_next, tip='실험 번호를 하나 올린다 (8 바퀴 못 채웠으면 그대로 두고 다시)')
+        ex = QtWidgets.QHBoxLayout()
+        ex.addWidget(self.tc_exp, 3)
+        ex.addWidget(self.tc_slow)
+        ex.addWidget(QtWidgets.QLabel('seed'))
+        ex.addWidget(self.tc_seed)
+        ex.addWidget(self.tc_tag, 1)
+        ex.addWidget(self.b_tc_next)
+        g.addWidget(QtWidgets.QLabel('실험'), 4, 0)
+        g.addLayout(ex, 4, 1, 1, 5)
+        self.tc_exp.currentIndexChanged.connect(self._tc_apply_exp)
+        self.tc_slow.toggled.connect(self._tc_apply_exp)
+        g.addWidget(self.b_tc_bench, 5, 0, 1, 3)
+        g.addWidget(self.b_tc_run, 5, 3, 1, 3)
         return box
+
+    # 12-18 최종 세션 40 run: (장면, method, noise, seed, tag, margin) — v 1.5 · L 0.99 · k_alpha 5 (aniso 대체면 1.0·0.83·3)
+    EXP_1218 = ([('arc015', m, nz, sd, ('A' if nz == 'aniso' else 'I') + t, False)
+                 for nz in ('aniso', 'iso') for sd in (1, 2, 3, 4)
+                 for m, t in (('trcbf', 'T'), ('mrcbf', 'M'), ('cccbf_eta', 'C'))]
+                + [('side030', 'trcbf', 'iso', sd, 'M1' if mg else 'M0', mg)
+                   for sd in range(1, 9) for mg in (False, True)])
+
+    def _exp_spec(self, n):
+        sc, m, nz, sd, tag, mg = self.EXP_1218[n - 1]
+        v, l, ka = (1.0, 0.83, 3.0) if (n <= 12 and self.tc_slow.isChecked()) else (1.5, 0.99, 5.0)
+        return dict(scen=sc, method=m, noise=nz, seed=sd, tag=tag, margin=mg, v=v, l=l, ka=ka)
+
+    def _exp_label(self, n):
+        sc, m, nz, sd, tag, mg = self.EXP_1218[n - 1]
+        part = '실험1' if n <= 24 else '실험2'
+        return f'{n:2d}  {part} {sc} {m} {nz} seed {sd} {tag}' + (' margin' if mg else '')
+
+    def _tc_apply_exp(self, *_):
+        n = self.tc_exp.currentData()
+        if not n:
+            return
+        e = self._exp_spec(n)
+        self._tc_setting = True
+        self.tc_method.setCurrentText(e['method'])
+        i = self.tc_scen.findData(e['scen'])
+        if i >= 0:
+            self.tc_scen.setCurrentIndex(i)
+        self.tc_noise.setCurrentText(e['noise'])
+        self.tc_gamma.setCurrentText('0.95')
+        self.tc_v.setValue(e['v'])
+        self.tc_l.setValue(e['l'])
+        self.tc_ka.setValue(e['ka'])
+        for w in (self.tc_rev, self.tc_db, self.tc_qv):     # 조합 C 기본 (trcbf.yaml) 그대로
+            w.setChecked(True)
+        self.tc_margin.setChecked(e['margin'])
+        self.tc_seed.setValue(e['seed'])
+        self.tc_tag.setText(e['tag'])
+        self._tc_setting = False
+        self._tc_manual()
+
+    def _tc_exp_next(self):
+        i = self.tc_exp.currentIndex()
+        if i < self.tc_exp.count() - 1:
+            self.tc_exp.setCurrentIndex(i + 1)
+
+    def _tc_exp_diff(self):
+        # 고른 실험 번호와 지금 칸이 다른 곳 (손으로 바꿨을 때)
+        n = self.tc_exp.currentData()
+        if not n:
+            return []
+        e = self._exp_spec(n)
+        now = dict(scen=self.tc_scen.currentData(), method=self.tc_method.currentText(), noise=self.tc_noise.currentText(),
+                   seed=self.tc_seed.value(), tag=self.tc_tag.text().strip(), margin=self.tc_margin.isChecked(),
+                   v=round(self.tc_v.value(), 2), l=round(self.tc_l.value(), 2), ka=round(self.tc_ka.value(), 1))
+        d = [f'{k}: 번호 {e[k]} ≠ 지금 {now[k]}' for k in e if now[k] != e[k]]
+        if not (self.tc_rev.isChecked() and self.tc_db.isChecked() and self.tc_qv.isChecked()):
+            d.append('후진·데드밴드·Q(v) 중 꺼진 것')
+        if self.tc_gamma.currentText() != '0.95':
+            d.append('γ ≠ 0.95')
+        return d
 
     TC_COMBOS = {   # v_ref, 후진, 데드밴드, Q(v), k_alpha
         'C': (0.75, True, True, True, 1.0),
@@ -670,7 +761,10 @@ class Panel(QtWidgets.QWidget):
                 f'v_dead:={0.105 if self.tc_db.isChecked() else 0}',
                 f'gamma:={self.tc_gamma.currentText()}',
                 f'noise:={self.tc_noise.currentText()}',
-                f'margin:={str(self.tc_margin.isChecked()).lower()}']
+                f'margin:={str(self.tc_margin.isChecked()).lower()}',
+                f'seed:={self.tc_seed.value()}'] \
+            + ([f'tag:={self.tc_tag.text().strip()}'] if self.tc_tag.text().strip() else []) \
+            + ([f'exp:={self.tc_exp.currentData()}'] if self.tc_exp.currentData() else [])
 
     def _tc_fill_scen(self, names):
         cur = self.tc_scen.currentData() if self.tc_scen.count() else 'side040'
@@ -690,6 +784,13 @@ class Panel(QtWidgets.QWidget):
                              '젯슨에서: python3 -m pip install --user cvxpy clarabel "numpy<2"')
         if self.tc_margin.isChecked() and m != 'trcbf':
             return self.warn(f'margin 은 TRCBF (method trcbf) 에만 있어요 (지금 {m}). margin 을 끄거나 method 를 trcbf 로.')
+        t = self.tc_tag.text().strip()
+        if t and not re.fullmatch(r'[A-Za-z0-9_]{1,12}', t):
+            return self.warn(f'tag 는 영문·숫자·_ 12 자까지예요: {t}')
+        d = self._tc_exp_diff()
+        if d and not self.ask(f'12-18 실험 {self.tc_exp.currentData()} 번과 지금 칸이 달라요:\n' + '\n'.join(d) +
+                              '\n\n그대로 시작할까요? (번호대로 하려면 "아니오" 후 번호를 다시 고르세요)'):
+            return
         opts = self._tc_opts(m)
         if not bench and not self.ask(f'★ 실제로 달립니다 — TRCBF method {m}, v_ref {v:.2f}, lookahead {l:.2f}, 장애물 {sc or "기본"}\n'
                                       f'{self.tc_combo.currentText()}\n{" ".join(opts)}\n\n'

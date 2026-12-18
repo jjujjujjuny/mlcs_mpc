@@ -21,7 +21,7 @@
 #     logs                로그 파일들 tail -F (연결 하나로 계속)
 #     set <키> <값>       race.yaml 값 바꾸기 (map track v_max hyper_model obstacles log loc_odom map_pin vel_source friction steer_plan_frac wall_margin wall_margin_inner steer_gain delay_comp act_delay)
 #     start bench|race|mapping|manual|pathrec
-#     start trcbf|trcbf_bench <method> <v_ref> <lookahead> [시나리오|-] [reverse:=… v_dead:=… qv:=… k_alpha:=… gamma:=… noise:=iso|aniso margin:=true|false]
+#     start trcbf|trcbf_bench <method> <v_ref> <lookahead> [시나리오|-] [reverse:=… v_dead:=… qv:=… k_alpha:=… gamma:=… noise:=iso|aniso margin:=true|false seed:=N tag:=AT exp:=N]
 #                                                                       TRCBF / pure pursuit (drive.sh trcbf)
 #     int                 tmux 'race' 에 Ctrl+C (drive.sh 가 정리하며 내린다)
 #     stop                drive.sh stop + tmux 세션 정리 (강제)
@@ -210,8 +210,13 @@ start)
             # start trcbf[_bench] <method> <v_ref> <lookahead>  (11-30 HAN 연구원님 TRCBF / pure pursuit)
             # 7번째부터 (12-01): reverse:=true|false v_dead:=<m/s> qv:=true|false k_alpha:=<1/s>. 시나리오 없으면 6번째에 '-'
             tm="${3:-none}"; tv="${4:-0.5}"; tl="${5:-0.67}"; ts="${6:-}"; [ "$ts" = - ] && ts=""
-            tx=""; tt=""
+            tx=""; tt=""; tseed=""; tutag=""; texp=""
             for a in "${@:7}"; do
+                case "$a" in        # 12-18: seed·tag·exp 는 따로 (tag 는 앞머리, exp 는 기록용)
+                    seed:=*) tseed="${a#*:=}"; [[ "$tseed" =~ ^[0-9]{1,2}$ ]] || { echo "✗ $a (0~99)"; exit 1; }; continue ;;
+                    tag:=*)  tutag="${a#*:=}"; [[ "$tutag" =~ ^[A-Za-z0-9_]{1,12}$ ]] || { echo "✗ $a (영문·숫자·_ 12 자)"; exit 1; }; continue ;;
+                    exp:=*)  texp="${a#*:=}"; [[ "$texp" =~ ^[0-9]{1,2}$ ]] || { echo "✗ $a"; exit 1; }; continue ;;
+                esac
                 case "$a" in
                     reverse:=true|reverse:=false|qv:=true|qv:=false) ;;
                     gamma:=0.95|gamma:=0.99) ;;
@@ -221,7 +226,7 @@ start)
                         x="${a#*:=}"
                         [[ "$x" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v x="$x" 'BEGIN{exit !(x <= 20)}' \
                             || { echo "✗ $a (숫자)"; exit 1; } ;;
-                    *) echo "✗ trcbf 인자: $a (reverse qv v_dead k_alpha gamma noise margin 만)"; exit 1 ;;
+                    *) echo "✗ trcbf 인자: $a (reverse qv v_dead k_alpha gamma noise margin seed tag exp 만)"; exit 1 ;;
                 esac
                 tx="$tx $a"
                 case "$a" in        # 로그 tag 에 기본 (조합 C) 과 다른 것만
@@ -241,10 +246,19 @@ start)
                 || { echo "✗ v_ref (0.2~1.5): $tv"; exit 1; }
             [[ "$tl" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v x="$tl" 'BEGIN{exit !(x >= 0.3 && x <= 2.0)}' \
                 || { echo "✗ lookahead (0.3~2.0): $tl"; exit 1; }
-            cmd="./drive.sh trcbf method:=$tm v_ref:=$tv lookahead:=$tl tag:=${ts:+${ts}_}${tm}_v${tv}_L${tl}${tt}"
+            ttag="${texp:+e${texp}_}${tutag:+${tutag}_}${ts:+${ts}_}${tm}_v${tv}_L${tl}${tt}"
+            cmd="./drive.sh trcbf method:=$tm v_ref:=$tv lookahead:=$tl tag:=$ttag"
             [ -n "$ts" ] && cmd="$cmd scenario:=$ts"
+            [ -n "$tseed" ] && cmd="$cmd seed:=$tseed"
             cmd="$cmd$tx"
-            [ "$what" = trcbf_bench ] && cmd="$cmd bench:=true" ;;
+            [ "$what" = trcbf_bench ] && cmd="$cmd bench:=true"
+            # 12-18: 세션 기록 — run 마다 한 줄 (~/mlcs_data/trcbf/session_<날짜>.tsv). 노드 csv·json 은 그대로 따로 남는다
+            mkdir -p "$HOME/mlcs_data/trcbf"
+            SIDX="$HOME/mlcs_data/trcbf/session_$(date +%Y%m%d).tsv"
+            [ -f "$SIDX" ] || printf 'time\texp\tmode\tmethod\tscenario\tv_ref\tlookahead\tseed\tuser_tag\topts\ttag\tgit\tpanel_log\tcmd\n' > "$SIDX"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%H:%M:%S)" "${texp:--}" "$what" "$tm" "${ts:--}" "$tv" "$tl" \
+                "${tseed:--}" "${tutag:--}" "${tx# }" "$ttag" "$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null)" \
+                "panel_$(date +%Y%m%d_%H%M%S)_$what.log" "$cmd" >> "$SIDX" ;;
         *) echo "✗ start bench|race|mapping|manual|pathrec|trcbf|trcbf_bench"; exit 1 ;;
     esac
     if tmux has-session -t race 2>/dev/null; then
