@@ -1774,7 +1774,11 @@ halt)
     # 완전히 내리려면 ./drive.sh stop.
     load_ros
     log "자율주행 해제"
-    pub_stop /mpc/enabled std_msgs/msg/Bool '{data: false}'
+    # ★ 12-19: -w 0 이면 DDS 매칭 전에 다 쏘고 끝나 enabled=false 가 사라질 수 있다 (부하 때).
+    #   그러면 노드가 계속 달리거나 (2 번: 13 s 더), 뒤이은 /drive 0 을 '다른 발행자' 로 보고 끝낸다 (5 번).
+    #   go 처럼 구독자 매칭을 기다렸다 쏜다 (-w 1). 매칭이 안 되면 timeout 뒤 그냥 넘어간다.
+    timeout 8 ros2 topic pub -t 20 -r 20 -w 1 /mpc/enabled std_msgs/msg/Bool '{data: false}' >/dev/null 2>&1 \
+        || pub_stop /mpc/enabled std_msgs/msg/Bool '{data: false}'
     pub_stop /drive ackermann_msgs/msg/AckermannDriveStamped \
         '{drive: {speed: 0.0, steering_angle: 0.0}}'
     log "정지 — 다시 출발하려면  ./drive.sh go"
