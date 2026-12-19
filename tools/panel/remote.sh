@@ -32,12 +32,21 @@
 #     autoquiet on|off    start (race·mapping·pathrec·trcbf) 때 drive.sh quiet 자동 실행 켜기/끄기
 #                         (~/.mlcs_auto_quiet 파일. 인자 없으면 지금 값. 기본 끔 — 12-03)
 #     quiet               지금 바로 drive.sh quiet (젯슨 VS Code·크롬·RViz 닫기 — 그 안의 Claude 도 꺼진다)
+#     auto start <N> <M> [laps] [gap] [slow] [noclaude] [dry]
+#                         12-18 실험 N~M 번 자동 진행 (tools/trcbf_auto.py, tmux 세션 'auto'). laps 기본 10 (1~30),
+#                         gap 기본 10 s (3~300). race 가 돌고 있으면 거부. dry = 명령을 부르지 않는 시험
+#     auto stop           즉시 정지: 진행기 SIGTERM (halt + Ctrl+C) + 여기서도 halt, 진행기 종료
+#     auto finish         지금 run 이 끝나면 멈춤
+#     auto resume same|next  사람 대기 상태에서 같은 번호 다시 / 다음 번호로 계속
+#     auto status         진행기 상태 파일 (~/.cache/mlcs/trcbf_auto.status) — status 에도 auto_* 로 붙는다
 # ============================================================================
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 YAML="$ROOT/race.yaml"
 JOB_LOG=/tmp/mlcs_panel_job.log
 MODE_FILE=/tmp/mlcs_panel_mode
+AUTO_ST="$HOME/.cache/mlcs/trcbf_auto.status"     # 자동 진행기 상태 (tools/trcbf_auto.py 가 쓴다)
+AUTO_CTL="$HOME/.cache/mlcs/trcbf_auto.ctl"       # 진행기에 보내는 명령 (stop|finish|resume same|resume next)
 
 light () {      # 조회 명령: 코어 0-3, 최저 우선순위
     taskset -cp 0-3 $$ >/dev/null 2>&1
@@ -51,6 +60,7 @@ yaml_get () {   # 최상위 키 값 (따옴표·주석 제거) — set 의 확�
 # ★ status 는 5초마다 불린다. pgrep 7번 = /proc 7번 훑기 (0.28 s CPU), 줄마다 $( ) 서브셸도
 #   fork 라 비싸다 (0.13 s). 프로세스 목록 한 번, yaml 은 awk 한 번, 나머지는 셸 내장만.
 PROCS=""
+NL=$'\n'
 has () { case "$PROCS" in *"$1"*) return 0 ;; esac; return 1; }
 flag () { if has "$2"; then echo "$1=1"; else echo "$1=0"; fi; }
 
@@ -74,6 +84,9 @@ status)
     if has 'mlcs_mpc/drive.sh savemap' || has 'mlcs_mpc/drive.sh maptrack'; then echo job=1; else echo job=0; fi
     c=""; [ -r /tmp/mlcs_carto_mode ] && read -r c < /tmp/mlcs_carto_mode; echo "carto_mode=$c"
     read -r l _ < /proc/loadavg; echo "load=$l"
+    # 12-19 자동 진행기 (tools/trcbf_auto.py) — 상태 파일 그대로 auto_ 를 붙여서
+    case "$NL$PROCS" in *"$NL"python3\ tools/trcbf_auto.py*) echo auto_alive=1 ;; *) echo auto_alive=0 ;; esac
+    if [ -r "$AUTO_ST" ]; then while IFS= read -r l; do [ -n "$l" ] && echo "auto_$l"; done < "$AUTO_ST"; fi
     awk '
         /^(map|track|obstacles|log|drive|loc_odom|map_pin|source|vel_source):/ {
             k=$1; sub(":","",k); v=$0; sub(/^[^:]*:[ \t]*/,"",v); sub(/[ \t]*#.*/,"",v); gsub(/"/,"",v)
@@ -200,6 +213,10 @@ start)
         echo "✗ 명령 연결이 nice $(nice) 상태입니다 — 주행을 띄우지 않습니다. 제어판을 닫고 다시 여세요"; exit 1
     fi
     what="${2:-}"
+    # 12-19: 자동 진행기가 돌면 손으로 띄우지 않는다 (진행기는 MLCS_AUTO=1 로 부른다)
+    if [ "${MLCS_AUTO:-}" != 1 ] && pgrep -f '^python3 [^ ]*tools/trcbf_auto\.py' >/dev/null 2>&1; then
+        echo "✗ 자동 진행이 돌고 있습니다 — remote.sh auto stop 먼저"; exit 1
+    fi
     case "$what" in
         bench)   cmd="MLCS_RACE_BENCH=1 ./race.sh" ;;
         race)    cmd="./race.sh" ;;
@@ -284,6 +301,87 @@ start)
     ln -sfn "$SCREEN_LOG" "$HOME/mlcs_data/logs/panel_last.log"
     tmux new -d -s race "cd '$ROOT' && script -q -f -e -c \"$cmd\" '$SCREEN_LOG'; echo \"[종료 코드 \$?]\" | tee -a '$SCREEN_LOG'; echo ended > '$MODE_FILE'; echo; echo '[끝남 — 노트북 제어판에서 새로 시작할 수 있습니다]'; exec bash -l"
     echo "✓ 시작: $what"
+    ;;
+auto)
+    # 12-19: 12-18 최종 세션 자동 진행 (tools/trcbf_auto.py). ★ light 를 부르지 않는다 — start 는 주행을 띄우는 쪽
+    race_active () {    # race 세션이 있고 끝난 상태 (ended) 가 아님
+        tmux has-session -t race 2>/dev/null || return 1
+        local m=""; [ -r "$MODE_FILE" ] && read -r m < "$MODE_FILE"
+        [ "$m" != ended ]
+    }
+    # ★ ^python3 — tmux 의 sh -c '… python3 tools/trcbf_auto.py …' 줄은 빼고 파이썬 프로세스만
+    auto_pids () { pgrep -f '^python3 [^ ]*tools/trcbf_auto\.py' 2>/dev/null; }
+    auto_dry () { pgrep -af '^python3 [^ ]*tools/trcbf_auto\.py' 2>/dev/null | grep -q -- ' --dry'; }
+    mkdir -p "$HOME/.cache/mlcs"
+    case "${2:-}" in
+    start)
+        if [ "$(nice)" != 0 ]; then
+            echo "✗ 명령 연결이 nice $(nice) 상태입니다 — 자동 진행을 띄우지 않습니다. 제어판을 닫고 다시 여세요"; exit 1
+        fi
+        an="${3:-}"; am="${4:-}"; al="${5:-10}"; ag="${6:-10}"; fl=""; dry=0
+        [[ "$an" =~ ^[0-9]{1,2}$ ]] && [ "$an" -ge 1 ] && [ "$an" -le 40 ] || { echo "✗ 시작 번호 (1~40): $an"; exit 1; }
+        [[ "$am" =~ ^[0-9]{1,2}$ ]] && [ "$am" -ge 1 ] && [ "$am" -le 40 ] || { echo "✗ 끝 번호 (1~40): $am"; exit 1; }
+        [ "$an" -le "$am" ] || { echo "✗ 시작 번호 $an > 끝 번호 $am"; exit 1; }
+        [[ "$al" =~ ^[0-9]{1,2}$ ]] && [ "$al" -ge 1 ] && [ "$al" -le 30 ] || { echo "✗ 바퀴 수 (1~30): $al"; exit 1; }
+        [[ "$ag" =~ ^[0-9]{1,3}$ ]] && [ "$ag" -ge 3 ] && [ "$ag" -le 300 ] || { echo "✗ 간격 (3~300 s): $ag"; exit 1; }
+        for a in "${@:7}"; do
+            case "$a" in
+                slow) fl="$fl --slow" ;;
+                noclaude) fl="$fl --no-claude" ;;
+                dry) fl="$fl --dry"; dry=1 ;;
+                *) echo "✗ auto start 옵션: $a (slow noclaude dry 만)"; exit 1 ;;
+            esac
+        done
+        if [ -n "$(auto_pids)" ]; then echo "✗ 자동 진행이 이미 돌고 있습니다 — auto stop 먼저"; exit 1; fi
+        if [ "$dry" = 0 ] && race_active; then
+            m=""; [ -r "$MODE_FILE" ] && read -r m < "$MODE_FILE"
+            echo "✗ race 세션이 실행 중입니다 (${m:-터미널}) — 먼저 정지하세요"; exit 1
+        fi
+        tmux kill-session -t auto 2>/dev/null     # 끝난 세션 찌꺼기
+        rm -f "$AUTO_CTL"
+        # ★ 진행기가 비정상으로 죽으면 (종료 코드 ≠ 0, SIGKILL 포함) 여기서 halt + Ctrl+C. dry 는 아무것도 안 부른다
+        safe=""
+        [ "$dry" = 0 ] && safe="if [ \$rc -ne 0 ]; then echo '[진행기 비정상 종료 — halt + Ctrl+C]'; ./drive.sh halt; tmux send-keys -t race C-c; fi;"
+        tmux new -d -s auto "cd '$ROOT' && python3 tools/trcbf_auto.py $an $am --laps $al --gap $ag$fl 2>>'$HOME/.cache/mlcs/trcbf_auto.err'; rc=\$?; $safe echo \"[진행기 종료 코드 \$rc]\"; sleep 30"
+        echo "✓ 자동 진행 시작: $an~$am 번, $al 바퀴, 간격 $ag s${fl:+ ($fl )}"
+        ;;
+    stop)
+        echo stop > "$AUTO_CTL"
+        pids="$(auto_pids)"; isdry=0; auto_dry && isdry=1
+        [ -n "$pids" ] && kill -TERM $pids 2>/dev/null        # 진행기: Stop → halt → Ctrl+C → 내려갈 때까지
+        if [ "$isdry" = 0 ] || race_active; then
+            # 진행기와 상관없이 여기서도 바로 세운다. 진행 중인 출발 신호 발행부터 끊는다
+            pkill -f "$ROOT/drive.sh go" 2>/dev/null
+            pkill -f 'topic pub .*/mpc/enabled std_msgs/msg/Bool {data: true}' 2>/dev/null
+            "$ROOT/drive.sh" halt 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tail -1
+        fi
+        for _ in $(seq 1 120); do [ -z "$(auto_pids)" ] && break; sleep 0.5; done
+        if [ -n "$(auto_pids)" ]; then
+            echo "진행기가 60 s 안에 안 끝남 → 강제 종료"
+            kill -KILL $(auto_pids) 2>/dev/null
+            race_active && tmux send-keys -t race C-c
+        fi
+        tmux kill-session -t auto 2>/dev/null
+        echo "✓ 자동 진행 정지$( [ "$isdry" = 1 ] && echo ' (dry)')"
+        ;;
+    finish)
+        [ -n "$(auto_pids)" ] || { echo "✗ 자동 진행이 돌고 있지 않습니다"; exit 1; }
+        echo finish > "$AUTO_CTL"; echo "✓ 이번 run 이 끝나면 멈춥니다"
+        ;;
+    resume)
+        w="${3:-}"
+        [[ "$w" =~ ^(same|next)$ ]] || { echo "✗ auto resume same|next"; exit 1; }
+        [ -n "$(auto_pids)" ] || { echo "✗ 자동 진행이 돌고 있지 않습니다"; exit 1; }
+        grep -qx 'wait=1' "$AUTO_ST" 2>/dev/null || { echo "✗ 사람 대기 상태가 아닙니다"; exit 1; }
+        echo "resume $w" > "$AUTO_CTL"; echo "✓ $( [ "$w" = same ] && echo '같은 번호 다시' || echo '다음 번호로 계속')"
+        ;;
+    status)
+        light
+        if [ -n "$(auto_pids)" ]; then echo "alive=1"; else echo "alive=0"; fi
+        [ -r "$AUTO_ST" ] && cat "$AUTO_ST"
+        ;;
+    *) echo "✗ auto start|stop|finish|resume|status"; exit 1 ;;
+    esac
     ;;
 autoquiet)
     case "${2:-}" in

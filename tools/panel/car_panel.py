@@ -32,6 +32,8 @@ except ImportError:
     sys.exit('PyQt5 가 없습니다:  sudo apt install -y python3-pyqt5')
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import exp_1218 as X   # noqa: E402  12-18 실험 표 — 젯슨 자동 진행기 (tools/trcbf_auto.py) 와 같은 것
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
 ZB = os.path.join(ROOT, 'tools', 'zenoh', 'x86_64', 'zenoh-bridge-ros2dds')
 HOST_FILE = os.path.join(ROOT, 'tools', 'zenoh', '.car_host')
@@ -655,24 +657,87 @@ class Panel(QtWidgets.QWidget):
         self.tc_slow.toggled.connect(self._tc_apply_exp)
         g.addWidget(self.b_tc_bench, 5, 0, 1, 3)
         g.addWidget(self.b_tc_run, 5, 3, 1, 3)
+        self._auto_row(g, 6)
         return box
 
-    # 12-18 최종 세션 40 run: (장면, method, noise, seed, tag, margin) — v 1.5 · L 0.99 · k_alpha 5 (aniso 대체면 1.0·0.83·3)
-    EXP_1218 = ([('arc015', m, nz, sd, ('A' if nz == 'aniso' else 'I') + t, False)
-                 for nz in ('aniso', 'iso') for sd in (1, 2, 3, 4)
-                 for m, t in (('trcbf', 'T'), ('mrcbf', 'M'), ('cccbf_eta', 'C'))]
-                + [('side030', 'trcbf', 'iso', sd, 'M1' if mg else 'M0', mg)
-                   for sd in range(1, 9) for mg in (False, True)])
+    def _auto_row(self, g, r):
+        """12-19 자동 진행 (젯슨 tools/trcbf_auto.py, tmux 'auto'): 실험 번호 N~M 을 차례로 launch → 출발 → 바퀴 → halt → Ctrl+C.
+        run 이 끝날 때마다 규칙 + Claude 판정, 문제면 멈추고 사람 대기 (같은 번호 다시 / 다음 번호로 계속 / 끝)."""
+        def spin(lo, hi, val, tip):
+            w = QtWidgets.QSpinBox()
+            w.setRange(lo, hi)
+            w.setValue(val)
+            w.setToolTip(tip)
+            return w
+        self.au_start = spin(1, X.N_EXP, 1, '시작 번호 (위에서 고른 실험 번호를 따라간다)')
+        self.au_end = spin(1, X.N_EXP, X.N_EXP, '끝 번호')
+        self.au_laps = spin(1, 30, 10, 'run 마다 바퀴 수 (live csv 로 세서 다 돌면 halt)')
+        self.au_gap = spin(3, 300, 10, 'run 사이 간격 [s] — 노드가 출발 대기가 된 뒤 이만큼 세고 혼자 출발 (그동안 차는 정지)')
+        self.au_claude = QtWidgets.QCheckBox('Claude 판정')
+        self.au_claude.setChecked(True)
+        self.au_claude.setToolTip('run 이 끝나면 규칙 판정 뒤 Claude (젯슨 VS Code 확장의 CLI, sonnet, 도구 없음) 가 로그 요약을 보고\n'
+                                  '정상인지 판정. 이상·응답 실패면 멈추고 사람 대기. 끄면 규칙만')
+        self.b_au_start = self._btn('자동 시작', self.auto_start, RED,
+                                    tip='★ 차가 혼자 출발합니다. 조이스틱 START·킬스위치를 손에.\n'
+                                        '조이스틱으로 개입 (START·LB) 하면 그 run 이 끝나고 진행기도 멈춘다')
+        self.b_au_finish = self._btn('이번 run 끝나면 멈춤', lambda: self.remote(['auto', 'finish']))
+        self.b_au_stop = self._btn('즉시 정지', lambda: self.remote(['auto', 'stop']), RED,
+                                   tip='지금 run 을 halt + Ctrl+C 하고 진행기를 끝낸다 (젯슨 remote.sh auto stop)')
+        row = QtWidgets.QHBoxLayout()
+        for lab, w in (('', self.au_start), ('~', self.au_end), ('바퀴', self.au_laps), ('간격 s', self.au_gap)):
+            if lab:
+                row.addWidget(QtWidgets.QLabel(lab))
+            row.addWidget(w)
+        row.addWidget(self.au_claude)
+        row.addStretch(1)
+        for b in (self.b_au_start, self.b_au_finish, self.b_au_stop):
+            row.addWidget(b)
+        g.addWidget(QtWidgets.QLabel('자동 진행'), r, 0)
+        g.addLayout(row, r, 1, 1, 5)
+        self.au_lbl = QtWidgets.QLabel('')
+        self.au_lbl.setWordWrap(True)
+        self.b_au_same = self._btn('같은 번호 다시', lambda: self.remote(['auto', 'resume', 'same']), YELLOW)
+        self.b_au_next = self._btn('다음 번호로 계속', lambda: self.remote(['auto', 'resume', 'next']))
+        self.b_au_end = self._btn('끝', lambda: self.remote(['auto', 'stop']))
+        row2 = QtWidgets.QHBoxLayout()
+        row2.addWidget(self.au_lbl, 1)
+        for b in (self.b_au_same, self.b_au_next, self.b_au_end):
+            row2.addWidget(b)
+        g.addLayout(row2, r + 1, 0, 1, 6)
+        self.tc_exp.currentIndexChanged.connect(
+            lambda *_: self.tc_exp.currentData() and self.au_start.setValue(self.tc_exp.currentData()))
+        for b in (self.b_au_finish, self.b_au_stop, self.b_au_same, self.b_au_next, self.b_au_end):
+            b.setEnabled(False)
+
+    def auto_start(self):
+        slow = self.tc_slow.isChecked()
+        try:
+            args = X.auto_start_args(self.au_start.value(), self.au_end.value(), self.au_laps.value(),
+                                     self.au_gap.value(), slow, self.au_claude.isChecked())
+        except ValueError as exc:
+            return self.warn(f'자동 진행: {exc}')
+        if self.st.get('session') == '1' and self.st.get('mode') != 'ended':
+            return self.warn('젯슨에 실행 중인 것이 있어요. 먼저 정지하세요.')
+        n, m = self.au_start.value(), self.au_end.value()
+        if not self.ask(f'★ 차가 혼자 출발합니다 — 12-18 실험 {n}~{m} 번, run 마다 {self.au_laps.value()} 바퀴, '
+                        f'간격 {self.au_gap.value()} s' + (' · aniso 1.0 m/s 대체 (1~12 번)' if slow else '') +
+                        (' · Claude 판정' if self.au_claude.isChecked() else ' · 규칙 판정만') +
+                        f'\n첫 run: {X.exp_label(n)}\n\n'
+                        '트랙이 비었고, 조이스틱 START·킬스위치를 손에 들었나요?\n'
+                        '조이스틱으로 개입하면 (START·LB) 그 run 이 끝나고 진행기도 멈춥니다.\n'
+                        '멈추려면 "즉시 정지".'):
+            return
+        self.remote(args)
+
+    # 12-18 최종 세션 40 run: (장면, method, noise, seed, tag, margin) — 표는 tools/panel/exp_1218.py 한 곳
+    #   (젯슨 자동 진행기 tools/trcbf_auto.py 도 같은 표를 쓴다). v 1.5 · L 0.99 · k_alpha 5 (aniso 대체면 1.0·0.83·3)
+    EXP_1218 = X.EXP_1218
 
     def _exp_spec(self, n):
-        sc, m, nz, sd, tag, mg = self.EXP_1218[n - 1]
-        v, l, ka = (1.0, 0.83, 3.0) if (n <= 12 and self.tc_slow.isChecked()) else (1.5, 0.99, 5.0)
-        return dict(scen=sc, method=m, noise=nz, seed=sd, tag=tag, margin=mg, v=v, l=l, ka=ka)
+        return X.exp_spec(n, self.tc_slow.isChecked())
 
     def _exp_label(self, n):
-        sc, m, nz, sd, tag, mg = self.EXP_1218[n - 1]
-        part = '실험1' if n <= 24 else '실험2'
-        return f'{n:2d}  {part} {sc} {m} {nz} seed {sd} {tag}' + (' margin' if mg else '')
+        return X.exp_label(n)
 
     def _tc_apply_exp(self, *_):
         n = self.tc_exp.currentData()
@@ -784,6 +849,8 @@ class Panel(QtWidgets.QWidget):
         self.tc_scen.blockSignals(False)
 
     def start_trcbf(self, bench):
+        if X.parse_auto(self.st).get('alive'):
+            return self.warn('자동 진행이 돌고 있어요 — 손으로 띄우지 않습니다. 먼저 "즉시 정지" 또는 "끝".')
         m, v, l, sc = self.tc_method.currentText(), self.tc_v.value(), self.tc_l.value(), self.tc_scen.currentData()
         if m in ('mrcbf', 'cccbf', 'cccbf_eta') and not getattr(self, 'tc_cvxpy', True):
             return self.warn(f'{m} 는 젯슨에 cvxpy·clarabel 이 있어야 해요 (지금 없음).\n'
@@ -1149,8 +1216,16 @@ class Panel(QtWidgets.QWidget):
                 dots.append(f'<span style="color:{c}">●</span> {t}')
             dots.append(f'&nbsp;&nbsp;부하 {s.get("load", "?")}')
             self.proc_lbl.setText('&nbsp;&nbsp;'.join(dots))
+        au = X.parse_auto(s) if alive else {}
+        ab = X.auto_buttons(au, alive)
+        self.au_lbl.setText(X.auto_text(au) if alive else '')
+        self.au_lbl.setStyleSheet('color:%s; font-weight:bold;' % (RED if au.get('wait') else ('#1565c0' if au.get('alive') else GREY)))
+        for b, k in ((self.b_au_start, 'start'), (self.b_au_finish, 'finish'), (self.b_au_stop, 'stop'),
+                     (self.b_au_same, 'resume'), (self.b_au_next, 'resume'), (self.b_au_end, 'resume')):
+            b.setEnabled(ab[k] and (k != 'start' or not session))
+        # 자동 진행 중엔 손으로 띄우는 버튼을 막는다 (진행기가 race 를 띄우고 내린다)
         for b in (self.b_bench, self.b_race, self.b_mapping, self.b_tc_bench, self.b_tc_run):
-            b.setEnabled(alive and not session)
+            b.setEnabled(alive and not session and ab['manual_run'])
         self.b_int.setEnabled(session)
         self.b_kill.setEnabled(alive)
         self.b_go.setEnabled(alive and (s.get('hmpc') == '1' or s.get('trcbf') == '1') and self.ros.ok)
