@@ -222,6 +222,11 @@ ros2 launch trcbf_ros trcbf.launch.py obs_lateral:=0.3 tag:=L030
 
 # 시나리오 (경로 + 장애물): config/scenario_<이름>.yaml — side040 (= side1, 경로 옆 0.4 m), side030 (0.3 m), rect_demo (형식 예시)
 ros2 launch trcbf_ros trcbf.launch.py scenario:=side030 tag:=S030
+
+# 게이트 출발 (12-19): 출발 뒤 필터·로그 없이 nominal 명령으로 웨이포인트 190 (o_track 맞은편 직선) 까지 달리고,
+#   0.9·v_ref 이상으로 지날 때 run 시작 (로그 t = 0, json 'gate'). 느리면 한 바퀴 더, 30 s 안에 못 지나면 정지.
+#   launch 는 run 마다 새로 (위 규칙 그대로). 자동 진행: remote.sh auto start N M … gate=190 (trcbf_auto.py --gate 190)
+ros2 launch trcbf_ros trcbf.launch.py scenario:=arc015 gate_start:=true gate_idx:=190
 ```
 
 ### 시나리오 파일 (12-02)

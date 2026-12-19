@@ -291,6 +291,7 @@ class TrcbfController:
                                    self.delta_max)
         self.ekf = PoseEKF(cfg.d, self.Q, self.Q_v, lifted=cfg.lifted, sigma_r=cfg.sigma_r)
         self.meas = None
+        self.delta_prev = 0.0         # last steering (set by reset, step and nominal_command)
 
     @property
     def xhat(self):
@@ -308,8 +309,23 @@ class TrcbfController:
         J = unlift_jacobian(self.ekf.xhat)
         return unlift(self.ekf.xhat), J @ self.ekf.P @ J.T
 
-    def reset(self, t, gt_rear, trial):
-        """Start a run: one measurement initializes the EKF (xhat = y_0, P = R)."""
+    def nominal_command(self, gt_rear):
+        """Gate approach (no run yet): (speed, delta) of the nominal controller at the true pose,
+        steering limited to this tick's window as in step(), no filter, no estimator. Keeps
+        delta_prev for the servo rate limit; reset(delta_prev=...) carries it into the run."""
+        cfg = self.cfg
+        x = rear_to_point(*gt_rear, cfg.d)
+        u_nom, _, _ = self.pursuit.command(x)
+        lo, hi = cfg.steer_window(self.delta_prev)
+        delta = min(max(omega_to_steer(u_nom[0], u_nom[1], cfg.wheelbase), lo), hi)
+        self.delta_prev = delta
+        return min(max(float(u_nom[0]), cfg.v_min), cfg.v_max), delta
+
+    def reset(self, t, gt_rear, trial, delta_prev=0.0):
+        """Start a run: one measurement initializes the EKF (xhat = y_0, P = R).
+
+        delta_prev: steering at the start (0 from standstill; the approach steering at a gate start),
+        the centre of the first tick's steering window."""
         cfg = self.cfg
         self.trial = int(trial)
         self.meas = MeasurementSource(cfg.seed + self.trial, cfg.noise, cfg.sigma_p,
@@ -319,7 +335,7 @@ class TrcbfController:
         self.t0 = self.t_prev = float(t)
         self.k_since = 0              # ticks since the last measurement (reset counts as one)
         self.u_prev = np.zeros(2)
-        self.delta_prev = 0.0
+        self.delta_prev = float(delta_prev)
         self.n_meas = 1
         self.ref_tau0 = None          # the reference starts its first period at the first step
 

@@ -49,11 +49,21 @@ def trcbf_opts(ka, noise, margin, seed, tag='', exp=0, reverse=True, qv=True, de
         + ([f'exp:={int(exp)}'] if exp else [])
 
 
-def start_args(n, slow=False):
-    """실험 n 번을 제어판의 'TRCBF 주행' 과 똑같이 띄우는 remote.sh 인자 (start trcbf …)."""
+def gate_opts(gate=None, gate_timeout=None):
+    """게이트 출발 (12-19, trcbf_node 머리말) launch 인자. gate=None 이면 없음 (예전과 같음)."""
+    if gate is None:
+        return []
+    return ['gate_start:=true', f'gate_idx:={int(gate)}'] \
+        + ([f'gate_timeout:={float(gate_timeout):g}'] if gate_timeout else [])
+
+
+def start_args(n, slow=False, gate=None, gate_timeout=None):
+    """실험 n 번을 제어판의 'TRCBF 주행' 과 똑같이 띄우는 remote.sh 인자 (start trcbf …).
+    gate: 게이트 웨이포인트 번호 (게이트 출발, 끝에 gate_start:=true gate_idx:=… 를 붙인다)."""
     e = exp_spec(n, slow)
     return (['start', 'trcbf', e['method'], f"{e['v']:.2f}", f"{e['l']:.2f}", e['scen'] or '-']
-            + trcbf_opts(e['ka'], e['noise'], e['margin'], e['seed'], e['tag'], n))
+            + trcbf_opts(e['ka'], e['noise'], e['margin'], e['seed'], e['tag'], n)
+            + gate_opts(gate, gate_timeout))
 
 
 def run_tag(n, slow=False):
@@ -71,8 +81,8 @@ def run_tag(n, slow=False):
 
 # ───────── 자동 진행 (remote.sh auto …) — 제어판이 쓰는 순수 함수 ─────────
 
-def auto_start_args(start, end, laps=10, gap=10, slow=False, claude=True, dry=False):
-    """remote.sh auto start 인자. 틀리면 ValueError (제어판이 경고로 띄운다)."""
+def auto_start_args(start, end, laps=10, gap=10, slow=False, claude=True, dry=False, gate=None):
+    """remote.sh auto start 인자. 틀리면 ValueError (제어판이 경고로 띄운다). gate = 게이트 웨이포인트 번호."""
     start, end, laps, gap = int(start), int(end), int(laps), int(gap)
     if not (1 <= start <= N_EXP and 1 <= end <= N_EXP):
         raise ValueError(f'번호는 1~{N_EXP}')
@@ -89,6 +99,10 @@ def auto_start_args(start, end, laps=10, gap=10, slow=False, claude=True, dry=Fa
         a.append('noclaude')
     if dry:
         a.append('dry')
+    if gate is not None:
+        if not 0 <= int(gate) <= 9999:
+            raise ValueError('게이트 번호는 0~9999')
+        a.append(f'gate={int(gate)}')
     return a
 
 

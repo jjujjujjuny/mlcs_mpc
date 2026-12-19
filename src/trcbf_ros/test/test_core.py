@@ -1182,6 +1182,72 @@ def ClosedPathOf(xy):  # noqa: N802
     return ClosedPath(xy)
 
 
+# ── 게이트 출발 (core/gate.py) ──────────────────────────────────────
+def _square_loop(step=0.05, side=4.0):
+    """Counter-clockwise square, corners (0,0) (side,0) (side,side) (0,side), file order = driving direction."""
+    k = int(round(side / step))
+    pts = [(i * step, 0.0) for i in range(k)] + [(side, i * step) for i in range(k)] \
+        + [(side - i * step, side) for i in range(k)] + [(0.0, side - i * step) for i in range(k)]
+    return np.array(pts)
+
+
+def test_gate_crossing_geometry():
+    from trcbf_ros.core.gate import Gate
+    xy = _square_loop()
+    g = Gate(xy, 40, half_width=0.6)                     # (2, 0), tangent +x, left = +y
+    assert np.allclose(g.p, (2.0, 0.0)) and np.allclose(g.t, (1.0, 0.0)) and np.allclose(g.n, (0.0, 1.0))
+    assert abs(g.heading) < 1e-12
+    # forward crossing: lateral offset interpolated at the crossing point
+    lat = g.crossing((1.98, 0.10), (2.02, 0.30))
+    assert lat is not None and abs(lat - 0.20) < 1e-12
+    assert abs(g.crossing((1.99, -0.2), (2.0, -0.2)) + 0.2) < 1e-12   # landing exactly on the line counts
+    # backward, no sign change, already past
+    assert g.crossing((2.02, 0.0), (1.98, 0.0)) is None
+    assert g.crossing((1.90, 0.0), (1.95, 0.0)) is None
+    assert g.crossing((2.00, 0.0), (2.05, 0.0)) is None
+    # lateral limit (both sides) and the opposite side of the loop (y = 4, driven in -x)
+    assert g.crossing((1.98, 0.61), (2.02, 0.61)) is None
+    assert g.crossing((1.98, -0.61), (2.02, -0.61)) is None
+    assert g.crossing((1.98, 0.59), (2.02, 0.59)) is not None
+    assert g.crossing((1.98, 4.0), (2.02, 4.0)) is None
+    assert g.crossing((2.02, 4.0), (1.98, 4.0)) is None
+    # a jump (mocap glitch) is not a crossing; missing / nan samples neither
+    assert g.crossing((1.0, 0.0), (2.5, 0.0)) is None
+    assert g.crossing(None, (2.01, 0.0)) is None
+    assert g.crossing((float('nan'), 0.0), (2.01, 0.0)) is None
+    # gate on the left side of the square (driven in -y): forward = -y, left normal = +x
+    g2 = Gate(xy, 3 * 80 + 40, half_width=0.6)
+    assert np.allclose(g2.p, (0.0, 2.0)) and np.allclose(g2.t, (0.0, -1.0))
+    assert abs(g2.crossing((0.1, 2.02), (0.1, 1.98)) - 0.1) < 1e-12      # facing -y, +x is to the left
+    assert g2.crossing((0.1, 1.98), (0.1, 2.02)) is None
+    for bad in (dict(idx=-1), dict(idx=len(xy)), dict(idx=5, half_width=0.0)):
+        try:
+            Gate(xy, bad['idx'], bad.get('half_width', 0.6))
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+
+
+def test_gate_speed_condition():
+    from trcbf_ros.core.gate import fast_enough
+    assert fast_enough(1.35, 1.5, 0.9) and fast_enough(1.6, 1.5, 0.9)
+    assert not fast_enough(1.34, 1.5, 0.9) and not fast_enough(float('nan'), 1.5, 0.9)
+    assert not fast_enough(-1.5, 1.5, 0.9)               # 후진으로 지나면 안 된다
+
+
+def test_nominal_command_rate_limited():
+    """Approach command: pure pursuit at the true pose, v_ref, steering within the servo rate window."""
+    xy = _square_loop()
+    cfg = Config(waypoint_file='', v_ref=1.2, obs_s=[], obs_d=[], obs_r=[])
+    ctrl = TrcbfController(cfg, xy)
+    lo, hi = cfg.steer_window(0.0)
+    v, delta = ctrl.nominal_command((1.0, 0.3, 0.0))     # 왼쪽 0.3 m → 오른쪽으로 꺾고 싶다
+    assert v == 1.2 and lo - 1e-12 <= delta <= hi + 1e-12 and delta < 0.0
+    assert ctrl.delta_prev == delta
+    ctrl.reset(0.0, (1.0, 0.3, 0.0), 0, delta_prev=delta)  # 게이트 출발: 조향을 이어받는다
+    assert ctrl.delta_prev == delta
+
+
 if __name__ == '__main__':
     pats = sys.argv[1:]
     tests = [(n, f) for n, f in sorted(globals().items())
