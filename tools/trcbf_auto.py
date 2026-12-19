@@ -455,7 +455,7 @@ def analyze(csv_path, meta, center):
     sv = [fnum(x.get('solve_ms')) for x in rows]
     r['solve_ms_p50'], r['solve_ms_p95'] = round(pct(sv, 50), 2), round(pct(sv, 95), 2)
     r['solve_ms_max'] = round(max((v for v in sv if math.isfinite(v)), default=float('nan')), 2)
-    # 실제 속도 — 0.2 s 간격 차분 (뒤축)
+    # 실제 속도 — 0.2 s 간격 차분 (csv 의 gt_x, gt_y = control point)
     sp, j = [], 0
     for i in range(len(rows)):
         while t[i] - t[j] > 0.2:
@@ -470,14 +470,16 @@ def analyze(csv_path, meta, center):
     r['gt_jump_max'] = round(max((dj for dj in jumps if math.isfinite(dj)), default=0.0), 3)
     ga = [fnum(x.get('gt_age')) for x in rows]
     r['gt_age_max'] = round(max((v for v in ga if math.isfinite(v)), default=float('nan')), 3)
-    # 장애물까지: control point (뒤축 + d 앞) 와 뒤축, 안전선 rho (= 장애물 반지름 + r_car)
+    # 장애물까지, 안전선 rho (= 장애물 반지름 + r_car). csv 의 gt_x, gt_y 는 이미 control point
+    # (controller.py: x_true = rear_to_point(gt_rear, d)) 이고 뒤축은 그보다 d 뒤다.
+    # 12-19 까지는 gt 를 뒤축으로 보고 d 를 한 번 더 더해, clear_min_cp 가 control point 보다 d 앞 점의 값이었다.
     d = float(cfg.get('d', 0.2))
     obs = meta.get('obstacles_xy_rho') or []
     cl, clr = [], []
     for (ox, oy, rho) in obs:
-        cl.append(min(math.hypot(x + d * math.cos(a) - ox, y + d * math.sin(a) - oy) - rho
-                      for x, y, a in zip(xs, ys, th) if math.isfinite(x)))
-        clr.append(min(math.hypot(x - ox, y - oy) - rho for x, y in zip(xs, ys) if math.isfinite(x)))
+        cl.append(min(math.hypot(x - ox, y - oy) - rho for x, y in zip(xs, ys) if math.isfinite(x)))
+        clr.append(min(math.hypot(x - d * math.cos(a) - ox, y - d * math.sin(a) - oy) - rho
+                       for x, y, a in zip(xs, ys, th) if math.isfinite(x) and math.isfinite(a)))
     if obs:
         r['rho'] = [round(o[2], 3) for o in obs]
         r['clear_min_cp'] = round(min(cl), 3)       # < 0 이면 control point 가 안전선 안
