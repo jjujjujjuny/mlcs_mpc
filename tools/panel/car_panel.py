@@ -469,7 +469,8 @@ class Panel(QtWidgets.QWidget):
         b = nofocus(QtWidgets.QPushButton(text))
         b.clicked.connect(slot)
         if color:
-            b.setStyleSheet(f'background:{color}; color:white; font-weight:bold; padding:6px;')
+            b.setStyleSheet(f'QPushButton {{ background:{color}; color:white; font-weight:bold; padding:6px; }}'
+                            'QPushButton:disabled { background:#9a9a9a; color:#e0e0e0; }')
         if tip:
             b.setToolTip(tip)
         return b
