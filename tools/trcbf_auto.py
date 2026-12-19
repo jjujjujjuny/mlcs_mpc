@@ -70,7 +70,7 @@ STALL_WINDOW = 12.0         # 이 시간 동안 각도 진행이 STALL_RAD 미�
 STALL_RAD = 0.5
 LOG_SILENT = 6.0            # csv 가 이만큼 안 자라면 이상
 END_TIMEOUT = 40.0          # Ctrl+C → mode ended
-CLAUDE_TIMEOUT = 60.0
+CLAUDE_TIMEOUT = 90.0
 ANSI = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]')
 NODE_STATE = re.compile(r'\[trcbf_node\]: (정지: .*|대기: .*|▶ run .*|■ run .*)$')
 JOY_EVENT = re.compile(r'\[joystick_teleop\]: (.*(비상 정지|\[수동\]).*)$')
@@ -923,6 +923,10 @@ class Auto:
         if self.dry and fake == 'real':
             fake = None
         rv = claude_review(prompt, fake=fake, model=self.a.model)
+        # ★ 12-19 13 번: 한 번 60 s 시간 초과로 멈췄다 (주행은 정상). 실행 실패·시간 초과면 한 번 더 묻는다.
+        if rv.get('ok') is None and rv.get('error') and fake is None:
+            self.log(f"  Claude 판정 실패 ({rv['error']}) → 한 번 더")
+            rv = claude_review(prompt, fake=fake, model=self.a.model)
         rv['elapsed_s'] = round(time.monotonic() - t0, 1)
         rv['prompt'] = prompt
         with open(csvp[:-4] + '.review.json', 'w') as f:
