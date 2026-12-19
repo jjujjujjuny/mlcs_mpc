@@ -807,6 +807,13 @@ class Auto:
                                        'Motive 에서 차 강체가 잡히는지·마커 가림 확인')
             else:
                 nostate = None
+            # ★ 12-19 21:29: launch 직후 조이스틱 B 가 들어가 우리 go 전에 접근·run 이 시작됐는데, 진행기는 '출발 대기' 만
+            #   기다리다 120 s 뒤에야 멈췄다 (그동안 차는 바퀴도 안 세고 달렸다). 우리가 출발시키기 전에 노드가 달리기
+            #   시작하면 바로 세우고 사람 대기.
+            if last and (last.startswith('접근:') or last.startswith('▶ run')):
+                self.car.halt()
+                return dict(res, ok=False, rule=True,
+                            reason=f'진행기가 출발시키기 전에 노드가 출발함 (조이스틱 B·출발 버튼?) — 세움. 노드: {last[:80]}')
             if self.car.mode() == 'ended':
                 return dict(res, ok=False, reason=f'launch 가 출발 전에 끝남 (마지막 노드 상태: {last})', rule=True)
             if last == '정지: ' + READY_TEXT:
