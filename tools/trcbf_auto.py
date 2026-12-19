@@ -788,7 +788,7 @@ class Auto:
         lc = LapCounter(center_of(wp))
         live = LiveCsv(path)
         last_grow, t_end_max = time.monotonic(), time.monotonic() + 30.0 * self.a.laps + 60
-        early, halted_by_us, why = None, False, ''
+        early, halted_by_us, why, t_halt = None, False, '', None
         while True:
             self.check_stop()
             rows = live.read()
@@ -819,6 +819,7 @@ class Auto:
         self.status(phase='정리', detail='halt → Ctrl+C')
         if early is None:
             halted_by_us = True
+            t_halt = time.strftime('%Y%m%d_%H%M%S')
             self.log(f'  {"목표 바퀴" if why == "laps" else why} ({lc.laps:.2f} 바퀴) → halt')
             # ★ 12-19 2 번: 젯슨 부하로 halt 의 ros2 topic pub 이 안 나가 13 s (1 바퀴) 를 더 달렸다.
             #   halt 뒤 노드가 run 을 끝냈는지 (json stop_reason) 보고, 아니면 한 번 더 halt, 그래도 아니면 바로 Ctrl+C.
@@ -857,6 +858,12 @@ class Auto:
             bad.append(f"csv 바퀴 {s.get('laps')} < {self.a.laps}")
         # ★ 12-19 5 번: halt 가 /drive 0 도 쏘는데, enabled=false 보다 먼저 노드에 닿으면 노드가
         #   '/drive 에 다른 발행자 [_ros2cli_…]' 로 끝낸다. 우리 halt 의 ros2 CLI 이므로 우리가 세운 것으로 본다.
+        # ★ 12-19 8 번: 목표 바퀴 뒤 halt 를 보낸 3.5 s 사이에 '상태 오래됨 (0.33s)' 로 노드가 먼저 끝냈다 (halt 의
+        #   ros2 CLI 기동 부하로 mocap 이 잠깐 밀린 듯). 바퀴는 다 채웠고 halt 뒤에 끝났으니 우리가 세운 것으로 본다.
+        if halted_by_us and why == 'laps' and t_halt and isinstance(stop_reason, str) \
+                and stop_reason not in OUR_STOPS and str(meta.get('ended', '')) >= t_halt:
+            self.log(f'  (halt 를 보낸 뒤 노드가 먼저 끝냄: {stop_reason} — 바퀴는 다 채움, 우리가 세운 것으로 봄)')
+            stop_reason = OUR_STOPS[0]
         if halted_by_us and isinstance(stop_reason, str) and stop_reason.startswith('/drive 에 다른 발행자') \
                 and '_ros2cli' in stop_reason:
             self.log(f'  (stop_reason 이 우리 halt 의 /drive 0 발행 — 우리가 세운 것으로 봄: {stop_reason[:60]})')
