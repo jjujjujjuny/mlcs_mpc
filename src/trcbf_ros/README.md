@@ -50,7 +50,8 @@ launch 는 mlcs_mpc `track_viz` 에도 같은 `state_ref` 를 넘겨, RViz 의 �
 
 **run 하나**
 
-1. 아래 명령을 하나 친다. 제어판은 `v_ref`, `lookahead` 만 넘기므로 명령은 `./drive.sh trcbf ...` 로 직접 친다.
+1. 아래 명령을 하나 친다. 제어판에서 실험 번호 (1~40) 를 고르거나 자동 진행 (`tools/trcbf_auto.py`) 을 써도
+   같은 인자로 돈다.
 2. 조이스틱 B (또는 다른 터미널에서 `./drive.sh go`) 로 출발한다.
 3. 같은 출발점에서 10 바퀴 (1.5 m/s 에서 약 95 s) 를 돈다.
 4. 조이스틱으로 세운 뒤 `./drive.sh halt`, launch 터미널에서 Ctrl+C.
