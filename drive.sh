@@ -1692,7 +1692,14 @@ go)
     # ★ 출발. 자율주행 노드는 /mpc/enabled=true 를 받아야 움직인다.
     #   래치(TRANSIENT_LOCAL) 라 한 번만 쏘면 늦게 뜬 노드도 받는다.
     load_ros
-    if ! ros2 topic list 2>/dev/null | grep -qx /mpc/enabled; then
+    # ★ 12-19: 젯슨 부하 (load 4~5) 때 ros2 topic list 가 디스커버리 전에 끝나 토픽이 빠진 채 나와,
+    #   노드가 떠 있는데도 '노드 없음' 으로 출발 실패했다. 3 번까지 다시 본다.
+    _ok=0
+    for _i in 1 2 3; do
+        if ros2 topic list 2>/dev/null | grep -qx /mpc/enabled; then _ok=1; break; fi
+        sleep 1
+    done
+    if [ "$_ok" != 1 ]; then
         err "/mpc/enabled 토픽이 없습니다 — 주행 노드가 안 떠 있습니다."
         err "  먼저 다른 창에서:  ./drive.sh stanley"
         exit 1
