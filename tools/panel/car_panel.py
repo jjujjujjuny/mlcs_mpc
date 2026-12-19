@@ -651,6 +651,20 @@ class Panel(QtWidgets.QWidget):
         ex.addWidget(self.tc_seed)
         ex.addWidget(self.tc_tag, 1)
         ex.addWidget(self.b_tc_next)
+        # 12-19 게이트 출발 (trcbf_node 머리말): 출발 뒤 필터·로그 없이 reference 만 따라가다가 웨이포인트 N 의
+        #   게이트 선을 0.9·v_ref 이상으로 지나는 순간 run 시작. 수동 시작·bench·자동 진행 모두에 붙는다
+        self.tc_gate = QtWidgets.QCheckBox('게이트 출발')
+        self.tc_gate.setToolTip('gate_start:=true gate_idx:=N — 출발 요청 뒤 접근 (필터·로그 없음) → 게이트 선을\n'
+                                '0.9·v_ref 이상으로 지나는 순간 run 시작 (seed·EKF·csv 초기화). 30 s 안에 못 지나면 정지.\n'
+                                '자동 진행에서는 계산 실패 run 을 결과로 기록하고 다음 번호로 넘어간다')
+        self.tc_gate_idx = QtWidgets.QSpinBox()
+        self.tc_gate_idx.setRange(0, 9999)
+        self.tc_gate_idx.setValue(190)
+        self.tc_gate_idx.setToolTip('게이트 웨이포인트 번호 (o_track 247 점, 190 = 맞은편 직선, arc015·side030 공통 제안)')
+        self.tc_gate_idx.setEnabled(False)
+        self.tc_gate.toggled.connect(self.tc_gate_idx.setEnabled)
+        ex.addWidget(self.tc_gate)
+        ex.addWidget(self.tc_gate_idx)
         g.addWidget(QtWidgets.QLabel('실험'), 4, 0)
         g.addLayout(ex, 4, 1, 1, 5)
         self.tc_exp.currentIndexChanged.connect(self._tc_apply_exp)
@@ -714,7 +728,8 @@ class Panel(QtWidgets.QWidget):
         slow = self.tc_slow.isChecked()
         try:
             args = X.auto_start_args(self.au_start.value(), self.au_end.value(), self.au_laps.value(),
-                                     self.au_gap.value(), slow, self.au_claude.isChecked())
+                                     self.au_gap.value(), slow, self.au_claude.isChecked(),
+                                     gate=self._tc_gate())
         except ValueError as exc:
             return self.warn(f'자동 진행: {exc}')
         if self.st.get('session') == '1' and self.st.get('mode') != 'ended':
@@ -723,6 +738,8 @@ class Panel(QtWidgets.QWidget):
         if not self.ask(f'★ 차가 혼자 출발합니다 — 12-18 실험 {n}~{m} 번, run 마다 {self.au_laps.value()} 바퀴, '
                         f'간격 {self.au_gap.value()} s' + (' · aniso 1.0 m/s 대체 (1~12 번)' if slow else '') +
                         (' · Claude 판정' if self.au_claude.isChecked() else ' · 규칙 판정만') +
+                        (f' · 게이트 출발 (웨이포인트 {self._tc_gate()}, 계산 실패는 기록하고 다음 번호)'
+                         if self._tc_gate() is not None else '') +
                         f'\n첫 run: {X.exp_label(n)}\n\n'
                         '트랙이 비었고, 조이스틱 START·킬스위치를 손에 들었나요?\n'
                         '조이스틱으로 개입하면 (START·LB) 그 run 이 끝나고 진행기도 멈춥니다.\n'
@@ -836,7 +853,12 @@ class Panel(QtWidgets.QWidget):
                 f'margin:={str(self.tc_margin.isChecked()).lower()}',
                 f'seed:={self.tc_seed.value()}'] \
             + ([f'tag:={self.tc_tag.text().strip()}'] if self.tc_tag.text().strip() else []) \
-            + ([f'exp:={self.tc_exp.currentData()}'] if self.tc_exp.currentData() else [])
+            + ([f'exp:={self.tc_exp.currentData()}'] if self.tc_exp.currentData() else []) \
+            + X.gate_opts(self._tc_gate())
+
+    def _tc_gate(self):
+        """게이트 출발 웨이포인트 번호 (꺼져 있으면 None)."""
+        return self.tc_gate_idx.value() if self.tc_gate.isChecked() else None
 
     def _tc_fill_scen(self, names):
         cur = self.tc_scen.currentData() if self.tc_scen.count() else 'side040'
