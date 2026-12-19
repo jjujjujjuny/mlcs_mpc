@@ -61,6 +61,9 @@ READY_TEXT = '출발 대기 (/mpc/enabled=false)'
 OUR_STOPS = ('출발 대기 (/mpc/enabled=false)', '노드 종료')   # 우리가 halt / Ctrl+C 해서 생기는 stop_reason
 READY_TIMEOUT = 120.0       # launch → 출발 대기 [s]
 READY_HOLD = 2.0
+NO_STATE_TIMEOUT = 30.0    # '상태 수신 전'·'mocap 무효' 가 이만큼 이어지면 모션캡처 문제로 보고 멈춤 [s]
+NO_STATE_TEXTS = ('정지: 상태 수신 전', '정지: mocap 무효')
+HALT_CONFIRM = 4.0         # halt 뒤 노드가 run 을 끝냈는지 (json stop_reason) 기다리는 시간 [s]
 GO_TIMEOUT = 25.0           # drive.sh go
 START_TIMEOUT = 15.0        # go → 새 csv
 STALL_WINDOW = 12.0         # 이 시간 동안 각도 진행이 STALL_RAD 미만이면 정체
@@ -123,7 +126,7 @@ class RealCar:
         return rc == 0, out
 
     def halt(self):
-        rc, out = self._run(['bash', DRIVE, 'halt'], 20)
+        rc, out = self._run(['bash', DRIVE, 'halt'], 30)
         return rc == 0, out
 
     def interrupt(self):
@@ -721,10 +724,19 @@ class Auto:
             if os.path.getmtime(scr) < t_launch - 2:
                 return dict(res, ok=False, reason=f'화면 로그가 새로 안 생김: {scr}', rule=True)
         # 출발 대기까지
-        t0, held = time.monotonic(), None
+        t0, held, nostate = time.monotonic(), None, None
         while True:
             self.check_stop()
             last, joy = self.node_state(scr)
+            # ★ 12-19 3 번: 차 위치가 안 들어와 '상태 수신 전' 에서 90 s 걸려 있었는데 화면엔 '기다림' 만 보였다.
+            if last in NO_STATE_TEXTS:
+                nostate = nostate or time.monotonic()
+                if not self.dry and time.monotonic() - nostate > NO_STATE_TIMEOUT:
+                    return dict(res, ok=False, rule=True,
+                                reason=f'{NO_STATE_TIMEOUT:.0f}s 동안 \'{last}\' — 모션캡처 차 위치 (/car/pose) 가 안 들어옴. '
+                                       'Motive 에서 차 강체가 잡히는지·마커 가림 확인')
+            else:
+                nostate = None
             if self.car.mode() == 'ended':
                 return dict(res, ok=False, reason=f'launch 가 출발 전에 끝남 (마지막 노드 상태: {last})', rule=True)
             if last == '정지: ' + READY_TEXT:
@@ -808,11 +820,18 @@ class Auto:
         if early is None:
             halted_by_us = True
             self.log(f'  {"목표 바퀴" if why == "laps" else why} ({lc.laps:.2f} 바퀴) → halt')
-            self.car.halt()
+            # ★ 12-19 2 번: 젯슨 부하로 halt 의 ros2 topic pub 이 안 나가 13 s (1 바퀴) 를 더 달렸다.
+            #   halt 뒤 노드가 run 을 끝냈는지 (json stop_reason) 보고, 아니면 한 번 더 halt, 그래도 아니면 바로 Ctrl+C.
+            for k in range(2):
+                self.car.halt()
+                t0 = time.monotonic()
+                while time.monotonic() - t0 < HALT_CONFIRM and 'stop_reason' not in self._json(jpath):
+                    time.sleep(0.3)
+                if 'stop_reason' in self._json(jpath):
+                    break
+                self.log(f'  ★ halt 뒤 {HALT_CONFIRM:.0f}s 동안 노드가 안 섬' + (' → halt 한 번 더' if k == 0 else ' → 바로 Ctrl+C'))
+                res['halt_retry'] = k + 1
             self.active = False
-            t0 = time.monotonic()
-            while time.monotonic() - t0 < 6 and 'stop_reason' not in self._json(jpath):
-                time.sleep(0.3)
         else:
             self.log(f'  ★ 노드가 먼저 run 을 끝냄: {early} ({lc.laps:.2f} 바퀴) → halt')
             self.car.halt()

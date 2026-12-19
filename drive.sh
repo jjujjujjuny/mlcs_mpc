@@ -287,7 +287,8 @@ stop_all () {
 #   -t 20 -r 20 = 1초 동안 20번. 기존의 'seq 1 10 + sleep 0.1' 과 같은 양인데
 #   멈출 수가 없다.
 pub_stop () {
-    timeout 3 ros2 topic pub -t 20 -r 20 -w 0 "$1" "$2" "$3" >/dev/null 2>&1 || true
+    # ★ 12-19: 3 s 면 젯슨 부하 (load 4~5) 때 ros2 CLI 가 뜨기도 전에 끊겨 정지 신호가 안 나갔다.
+    timeout 8 ros2 topic pub -t 20 -r 20 -w 0 "$1" "$2" "$3" >/dev/null 2>&1 || true
 }
 
 # ── HyperPM 학습 데이터 ────────────────────────────────────────────
