@@ -76,6 +76,7 @@ HALT_CONFIRM = 4.0         # halt 뒤 노드가 run 을 끝냈는지 (json stop_
 GO_TIMEOUT = 45.0           # drive.sh go
 START_TIMEOUT = 15.0        # go → 새 csv
 STALL_WINDOW = 12.0         # 이 시간 동안 각도 진행이 STALL_RAD 미만이면 정체
+STALL_WINDOW_EXP2 = 30.0    # 12-19 연구원 결정: 실험 2 (25~40, margin) 는 30 s — 느리게 빠져나가는 것은 계속
 STALL_RAD = 0.5
 LOG_SILENT = 6.0            # csv 가 이만큼 안 자라면 이상
 END_TIMEOUT = 40.0          # Ctrl+C → mode ended
@@ -769,6 +770,11 @@ class Auto:
             self.launched = False
 
     # ── run 하나 ──
+    def stall_window(self, n):
+        if self.a.stall is not None:
+            return self.a.stall
+        return STALL_WINDOW_EXP2 if n >= 25 else STALL_WINDOW
+
     def run_one(self, n):
         """→ dict(ok, reason, …). Stop 은 위로 던진다."""
         e = X.exp_spec(n, self.a.slow)
@@ -906,9 +912,10 @@ class Auto:
             if lc.laps >= self.a.laps:
                 why = 'laps'
                 break
-            pr = lc.progress_since(STALL_WINDOW)
+            sw = self.stall_window(n)
+            pr = lc.progress_since(sw)
             if pr is not None and pr < STALL_RAD:
-                why = f'정체 — {STALL_WINDOW:.0f}s 동안 거의 안 나감 (장애물 앞에서 멈춤?)'
+                why = f'정체 — {sw:.0f}s 동안 거의 안 나감 (장애물 앞에서 멈춤?)'
                 break
             if time.monotonic() - last_grow > LOG_SILENT:
                 why = f'csv 가 {LOG_SILENT:.0f}s 동안 안 자람 (노드 멈춤?)'
@@ -1085,6 +1092,7 @@ class Auto:
         self.log(f'═══ 자동 진행 시작 {a.start}~{a.end}, {a.laps} 바퀴, 간격 {a.gap}s'
                  f'{", aniso 1.0 m/s 대체" if a.slow else ""}{", Claude 판정 끔" if a.no_claude else ""}'
                  f'{", 게이트 출발 웨이포인트 " + str(a.gate) + " (상한 " + format(a.gate_timeout, "g") + " s)" if a.gate is not None else ""}'
+                 f', 정체 기준 {self.stall_window(a.start):g}~{self.stall_window(a.end):g} s'
                  f'{", ★ DRY (명령 안 부름)" if self.dry else ""}  pid {os.getpid()}  git {git_head()}')
         n, why_end = a.start, '끝 번호까지 완료'
         try:
@@ -1144,6 +1152,8 @@ def main(argv=None):
     p.add_argument('--dry', action='store_true', help='remote.sh·drive.sh 를 부르지 않고 가짜 run 으로 흐름 시험')
     p.add_argument('--dry-src', default=os.path.join(DATA_DIR, '20261219_170939_mrcbf_aniso_s1_e2_AM_arc015_mrcbf_v1.50_L0.99_ka5_aniso.csv'))
     p.add_argument('--dry-speed', type=float, default=10.0, help='dry 재생 배속')
+    p.add_argument('--stall', type=float, default=None,
+                   help=f'정체 판정 시간 [s]. 없으면 1~24 번 {STALL_WINDOW:g}, 25~40 번 {STALL_WINDOW_EXP2:g}')
     p.add_argument('--gate', type=int, default=None, help='게이트 출발: 게이트 웨이포인트 번호 (o_track 190 권장)')
     p.add_argument('--gate-timeout', type=float, default=30.0, help='게이트 접근 시간 상한 [s] (노드 gate_timeout)')
     p.add_argument('--dry-fault', action='append',
