@@ -333,6 +333,9 @@ auto)
             esac
         done
         if [ -n "$(auto_pids)" ]; then echo "✗ 자동 진행이 이미 돌고 있습니다 — auto stop 먼저"; exit 1; fi
+        if pgrep -f 'remote\.sh auto stop' >/dev/null 2>&1; then
+            echo "✗ 이전 자동 진행을 아직 정리 중입니다 — 몇 초 뒤 다시 누르세요"; exit 1
+        fi
         if [ "$dry" = 0 ] && race_active; then
             m=""; [ -r "$MODE_FILE" ] && read -r m < "$MODE_FILE"
             echo "✗ race 세션이 실행 중입니다 (${m:-터미널}) — 먼저 정지하세요"; exit 1
@@ -355,13 +358,18 @@ auto)
             pkill -f 'topic pub .*/mpc/enabled std_msgs/msg/Bool {data: true}' 2>/dev/null
             "$ROOT/drive.sh" halt 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tail -1
         fi
-        for _ in $(seq 1 120); do [ -z "$(auto_pids)" ] && break; sleep 0.5; done
-        if [ -n "$(auto_pids)" ]; then
+        # ★ 12-19: 예전엔 여기서 '아무' 진행기 (auto_pids) 가 사라지길 기다렸다. [끝] 직후 사용자가 새 진행기를
+        #   켜면 그 새 진행기를 기다리다 60 s 뒤 SIGKILL + race Ctrl+C 해 버렸다 (3 번 17:54, 6 번 18:12 — 기록 없이 죽음).
+        #   이제 정지 명령을 받은 그 pid 들만 기다리고, 그것들만 죽인다.
+        alive_old () { local p; for p in $pids; do kill -0 "$p" 2>/dev/null && echo "$p"; done; }
+        for _ in $(seq 1 120); do [ -z "$(alive_old)" ] && break; sleep 0.5; done
+        left="$(alive_old)"
+        if [ -n "$left" ]; then
             echo "진행기가 60 s 안에 안 끝남 → 강제 종료"
-            kill -KILL $(auto_pids) 2>/dev/null
+            kill -KILL $left 2>/dev/null
             race_active && tmux send-keys -t race C-c
         fi
-        tmux kill-session -t auto 2>/dev/null
+        [ -z "$(auto_pids)" ] && tmux kill-session -t auto 2>/dev/null
         echo "✓ 자동 진행 정지$( [ "$isdry" = 1 ] && echo ' (dry)')"
         ;;
     finish)
