@@ -855,6 +855,12 @@ class Auto:
             bad.append(why)
         if s.get('laps', 0) < self.a.laps and why == 'laps':
             bad.append(f"csv 바퀴 {s.get('laps')} < {self.a.laps}")
+        # ★ 12-19 5 번: halt 가 /drive 0 도 쏘는데, enabled=false 보다 먼저 노드에 닿으면 노드가
+        #   '/drive 에 다른 발행자 [_ros2cli_…]' 로 끝낸다. 우리 halt 의 ros2 CLI 이므로 우리가 세운 것으로 본다.
+        if halted_by_us and isinstance(stop_reason, str) and stop_reason.startswith('/drive 에 다른 발행자') \
+                and '_ros2cli' in stop_reason:
+            self.log(f'  (stop_reason 이 우리 halt 의 /drive 0 발행 — 우리가 세운 것으로 봄: {stop_reason[:60]})')
+            stop_reason = OUR_STOPS[0]
         if stop_reason not in OUR_STOPS and halted_by_us:
             bad.append(f'stop_reason 이 우리가 세운 것이 아님: {stop_reason}')
         mm = config_mismatch(meta, e, os.path.basename(path))
