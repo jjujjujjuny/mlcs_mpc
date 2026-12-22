@@ -487,6 +487,19 @@ def analyze(csv_path, meta, center):
     return r
 
 
+def yaml_vehicle():
+    """trcbf_ros/config/trcbf.yaml 의 d, r_car (12-22: 0.175, 0.30). 빌드가 옛 설정을 쓰는지 대조용"""
+    out = {}
+    try:
+        for line in open(os.path.join(ROOT, 'src', 'trcbf_ros', 'config', 'trcbf.yaml')):
+            m = re.match(r'\s+(d|r_car):\s*([0-9.]+)', line)
+            if m:
+                out[m.group(1)] = float(m.group(2))
+    except OSError:
+        pass
+    return out
+
+
 def config_mismatch(meta, e, csv_name, gate=None):
     """json config 실제값 vs 기대 설정. 다른 것 목록. gate = 기대 게이트 번호 (None = 게이트 출발 아님)."""
     c = meta.get('config', {})
@@ -511,6 +524,9 @@ def config_mismatch(meta, e, csv_name, gate=None):
                 bad.append(f'{k} {c.get(k)} ≠ {v}')
         elif ne(c.get(k), v):
             bad.append(f'{k} {c.get(k)} ≠ {v}')
+    for k, v in yaml_vehicle().items():
+        if ne(c.get(k), v):
+            bad.append(f'{k} {c.get(k)} ≠ trcbf.yaml {v} (빌드가 옛 설정?)')
     if meta.get('seed') != e['seed']:
         bad.append(f"seed {meta.get('seed')} ≠ {e['seed']} (같은 launch 에서 다시 출발?)")
     sc = read_scenario(e['scen'])
