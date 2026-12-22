@@ -3,7 +3,7 @@
 #  (test/test_core.py 가 모든 키를 대조한다).
 #
 #  기본값 = 조합 C (12-01, TRCBF 저장소 Lab Records car_sim_study v12): k_alpha 1, 후진, 0.75 m/s,
-#  r_car 0.32, 속도 비례 Q(v), 속도 데드밴드. 11-30 실차 로그에 맞춘 트윈 (바퀴 τ 0.25 s) 에서 고른 값.
+#  r_car 0.32 (12-22 부터 0.30, d 0.175), 속도 비례 Q(v), 속도 데드밴드. 11-30 실차 로그에 맞춘 트윈 (바퀴 τ 0.25 s) 에서 고른 값.
 #    A (0.5 m/s):          v_ref:=0.5 lookahead:=0.67
 #    B (0.5 m/s, 후진 끔): v_ref:=0.5 lookahead:=0.67 reverse:=false
 #    데드밴드 끄기:        v_dead:=0
@@ -25,9 +25,12 @@
     meas_rate: 10.0             # 측정 생성·EKF 갱신 주기 (mocap 100 Hz 를 솎는다)
 
     # ── 차량 [m] ────────────────────────────────────────────────────
-    wheelbase: 0.33             # mlcs_mpc vehicle.yaml 실측
-    d: 0.2                      # control point: 뒤축에서 앞으로 d. 조향이 ṗ 에 d 배로 들어간다
-    r_car: 0.32                 # control point 중심으로 차체(0.505 x 0.27)를 덮는 원. d=0.2 면 최소 0.31. 11-30 은 0.35
+    wheelbase: 0.33             # mlcs_mpc vehicle.yaml 실측 (09-18). 12-22 에 다시 재니 0.32 였지만 mocap.yaml 과 같아야 해서 그대로 둔다
+    d: 0.175                    # control point: 뒤축에서 앞으로 d. 조향이 ṗ 에 d 배로 들어간다. 12-22 실측 (뒤 overhang 0.09,
+                                # 휠베이스 0.32, 앞 overhang 0.10, 전장 0.51) 의 차체 중심 = 앞축 뒤 0.155. 노드의 뒤축은 앞축 (mocap
+                                # 기준점) − wheelbase 0.33 이라 실제 뒤축보다 1 cm 뒤에 있어서 0.165 가 아니라 0.175 다. 12-21 까지 0.2
+    r_car: 0.30                 # control point 중심으로 차체 (0.51 x 0.27) 를 덮는 원. 네 모서리까지 0.2885 라 1.15 cm 여유.
+                                # 12-21 까지 0.32 (d 0.2: 뒤 0.9 cm, 앞 5.3 cm 여유), 11-30 은 0.35
     # 차체를 원 여러 개로 덮기: 원 k 의 중심은 P + disc_ell[k]·(cos θ, sin θ), 반지름 disc_r[k] (0 이하 = r_car).
     # 기본 [0.0], [0.0] = 원 하나 (중심 P, 반지름 r_car). P 밖의 원은 lifted: true 가 필요하다.
     # 두 원 (12-02 시뮬레이션): disc_ell [-0.14875, 0.10375], disc_r [0.20, 0.20], lifted true, eta_dof 4
