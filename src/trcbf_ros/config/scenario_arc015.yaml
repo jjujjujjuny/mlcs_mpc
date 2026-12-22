@@ -1,8 +1,8 @@
 # 시나리오 arc015 (12-02): o_track 첫 직선 (s 1.85~4.35) 안쪽 (d > 0) 에 반지름 0.8 m 의 큰 원. 안전 경계 (0.8 + r_car 0.32)
-# 가 경로를 15 cm 넘어와 (12-22 부터 r_car 0.30 이라 13 cm), 차는 s 2.50~3.65 의 약 1.15 m 동안 경계를 따라 호를 그리며 달린다 (경계 근처에서 측정
+# 가 경로를 15 cm 넘어와, 차는 s 2.50~3.65 의 약 1.15 m 동안 경계를 따라 호를 그리며 달린다 (경계 근처에서 측정
 # update 가 여러 번: jump 실험). 맞은편 직선과는 27 cm 떨어진다. 장애물은 가상이다.
 name: arc015
-description: a 0.8 m circle inside the first straight of o_track; its safety boundary crosses the path by 15 cm (r_car 0.32; 13 cm with r_car 0.30 from 12-22)
+description: a 0.8 m circle inside the first straight of o_track; its safety boundary crosses the path by 15 cm
 path: {kind: file, file: o_track.csv}
 start: {s: 0.0}
 obstacles:
