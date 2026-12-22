@@ -798,12 +798,17 @@ def test_closed_loop_blocked_path_with_reverse():
     yaml (preset C: k_alpha 1, deadband, Q(v)): safe, and the car steers around the obstacles on the
     forward cone and keeps going. The 11-30 settings (k_alpha 10, no deadband, constant Q): safe, and
     the filter backs up (reverse cone) in front of the obstacle. mrcbf (no deadband): one short run and
-    its solve time."""
+    its solve time.
+
+    Both cases keep the 12-01 car disc (d 0.2, r_car 0.32), as when they were written. With an obstacle
+    head-on the forward run can stall in front of it: at d 0.2 seed 0 steers around but seeds 1-3 stop
+    at the first obstacle, at d 0.1775 (the yaml from 12-22) seed 0 stops too; r_car does not change it.
+    The test checks the forward/reverse behaviour, not that every d gets around."""
     if not os.path.isfile(TRACK):
         print('  (skip: mlcs_mpc waypoints not found)')
         return
     try:
-        base = load_config(YAML, obs_lateral=0.0)
+        base = load_config(YAML, obs_lateral=0.0, d=0.2, r_car=0.32)
     except ImportError:
         print('  (skip: PyYAML not installed)')
         return

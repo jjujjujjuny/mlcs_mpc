@@ -11,7 +11,7 @@ $u_{\mathrm{des}}$ 를 거른다. 이론과 수식은 TRCBF 저장소의 v2 원�
 `ref_point: front` 는 Motive 피벗과 `offset_x/y` 를 앞축 중심에 맞췄다는 약속이고, 이 값 자체는 bridge 에서
 옆 속도 계산에만 쓰인다. launch 가 그 값을 노드의 `state_ref` 로 넘기면 (race.sh 가 hmpc 에 하는 것과 같다)
 노드는 받자마자 뒤축으로 바꾼다. 뒤축 = 앞축 − wheelbase·(cos ψ, sin ψ), 옆 속도는 −wheelbase·r 만큼 바뀐다.
-자전거 모델과 control point ($d$ = 뒤축에서 앞으로 0.2 m, 앞축에서 뒤로 0.13 m) 는 예전처럼 뒤축 기준이다.
+자전거 모델과 control point ($d$ = 뒤축에서 앞으로 0.1775 m, 앞축에서 뒤로 0.1525 m. 12-21 까지 0.2 m) 는 예전처럼 뒤축 기준이다.
 기준점을 잘못 읽으면 장애물 거리가 0.33 m 틀리므로 launch 가 다음 경우를 막는다.
 - `mocap:=true` (기본) 에서 `state_ref:=` 가 `mocap.yaml` 과 다르면 띄우지 않는다.
 - `mocap:=false` (/mpc/state 를 다른 곳에서 낸다) 면 `state_ref:=front|rear` 가 필수다.
@@ -26,6 +26,25 @@ launch 는 mlcs_mpc `track_viz` 에도 같은 `state_ref` 를 넘겨, RViz 의 �
 
 새 지시는 이 절의 맨 위에 쌓는다. 항목마다 무엇을 몇 번, 어떤 순서로 돌릴지만 적고, 설정의 뜻은 아래 "설정" 절에 있다.
 로그는 지금처럼 `data/runs/runs_<날짜>_trcbf.tar.gz` 로 올린다.
+
+### 2026-12-22 작성 — 차를 덮는 원을 줄여 12-18 의 40 run 을 다시
+
+바뀐 것은 `config/trcbf.yaml` 의 두 값뿐이다. 속도, $k_\alpha$, 장면, seed, 명령은 12-18 과 같다.
+- `d` 0.2 → 0.1775: control point 를 차체 중심 (뒤 overhang 0.075, 휠베이스 0.33, 앞 overhang 0.10) 에 둔다.
+- `r_car` 0.32 → 0.30: 그 점에서 네 모서리까지 0.286 m 이고, 1.4 cm 여유를 둔다. 예전 (`d` 0.2) 에는 뒤 1.4 cm,
+  앞 5.3 cm 여유였다.
+
+장애물과 바닥 표시는 그대로다. 그래서 안전 원이 2 cm 작아진다: arc015 는 경로를 13 cm (예전 15 cm), side030 은
+12 cm (예전 14 cm) 넘어온다. 12-21 까지의 run 과 섞어 세지 않는다.
+
+**시작 전**: 12-18 절과 같다 (`trcbf` 합치고 빌드, `./drive.sh quiet`, 거치대에서 margin 확인, 사진, 녹화).
+거치대 run 의 로그 json 에서 `d` 가 0.1775, `r_car` 가 0.3 인지도 확인한다. 아니면 빌드가 옛 설정을 쓰는 것이다.
+
+**run**: 아래 12-18 절의 1~40 번을 같은 명령, 같은 순서로 돌린다. 제어판과 자동 진행기 (`tools/trcbf_auto.py`)
+의 번호도 같다. 다시 돌리는 기준과 aniso 1~3 번 뒤 확인도 12-18 절 그대로다.
+
+**끝나고**: 로그를 `trcbf` 브랜치에 `data/runs/runs_<날짜>_trcbf.tar.gz` 로 올리고, 다시 돌린 run 과 이상했던 run 을
+시각과 함께 적어 둔다.
 
 ### 2026-12-18 작성 — 최종 세션: 방법 비교 (arc015) 와 margin (side030), 40 run
 
@@ -217,7 +236,7 @@ ros2 launch trcbf_ros trcbf.launch.py method:=trcbf noise:=aniso seed:=0 max_tim
 ros2 launch trcbf_ros trcbf.launch.py method:=ball tag:=S2
 
 # 장애물을 경로 쪽으로 당긴 시나리오: 모든 장애물의 횡방향 거리 |d| [m] (좌우와 s 는 그대로)
-#   0.5 = 기본 (경로가 장애물 원 밖 6 cm), 0.3 = 경로가 원 안으로 0.14 m, 0 = 경로 위 (r_car 0.32 기준)
+#   0.5 = 기본 (경로가 장애물 원 밖 6 cm), 0.3 = 경로가 원 안으로 0.14 m, 0 = 경로 위 (r_car 0.32 기준. 0.30 이면 2 cm 씩 덜 들어간다)
 ros2 launch trcbf_ros trcbf.launch.py obs_lateral:=0.3 tag:=L030
 
 # 시나리오 (경로 + 장애물): config/scenario_<이름>.yaml — side040 (= side1, 경로 옆 0.4 m), side030 (0.3 m), rect_demo (형식 예시)
@@ -268,7 +287,7 @@ python3 -m pip install --user cvxpy clarabel "numpy<2"
 `margin`, `margin_ref`, `margin_bound`, `meas_rate`,
 `state_ref` (비우면 `mocap.yaml` 의 `ref_point`). 나머지는 yaml 을 고친다.
 
-기본값은 조합 C (2026-12-01) 다. $k_\alpha$ 1, 후진, 0.75 m/s, `r_car` 0.32, 속도 비례 process noise
+기본값은 조합 C (2026-12-01) 다. $k_\alpha$ 1, 후진, 0.75 m/s, `r_car` 0.32 (12-22 부터 `d` 0.1775, `r_car` 0.30), 속도 비례 process noise
 $Q(v)$, 속도 데드밴드를 쓴다. 11-30 실차 로그 (바퀴가 명령을 0.2~0.4 s 늦게 따라감) 에 맞춘 트윈에서 고른 값이다
 (TRCBF 저장소 Lab Records `car_sim_study` v12). 다른 조합과 끄는 법은 다음과 같다.
 
@@ -320,7 +339,8 @@ json 의 `c_max` 로 확인한다.
 | `gamma` | 0.95 | confidence level, $\eta_\gamma=\chi^2_{3,\gamma}$ = 7.81 (0.99 면 11.34). 12-01 실차 run 은 0.99 였다 |
 | `v_ref`, `lookahead` | 0.75, 0.75 | pure pursuit 속도 [m/s] 와 $L_d$ [m] ($L_d = 0.5 + 0.33\,v_{\rm ref}$) |
 | `k_alpha` | 1 | $\alpha(B)=k_\alpha B$. 11-30 실차는 10: obs1 에서 안전 원 안 10~17 cm 까지 들어가 멈췄다 |
-| `r_car` | 0.32 | control point 중심으로 차체를 덮는 원 [m] (최소 0.31). 11-30 은 0.35 |
+| `d` | 0.1775 | 뒤축에서 control point 까지 [m]. 차체 중심 (뒤 overhang 0.075, 휠베이스 0.33, 앞 overhang 0.10). 12-21 까지 0.2 |
+| `r_car` | 0.30 | control point 중심으로 차체를 덮는 원 [m]. 네 모서리까지 0.286 이라 1.4 cm 여유. 12-21 까지 0.32 (`d` 0.2), 11-30 은 0.35 |
 | `q_pos`, `q_theta`, `q_pos_v`, `q_theta_v` | 0.0002, 0.0005, 0.008, 0.02 | $Q(v)=\mathrm{diag}(q_{\rm pos},q_{\rm pos},q_\theta)+|v|\,\mathrm{diag}(q_{{\rm pos},v},q_{{\rm pos},v},q_{\theta,v})$. 0.75 m/s 에서 11-30 상수 $Q$ (0.002, 0.005) 의 3.1 배, 서 있으면 0.1 배 |
 | `v_dead` | 0.105 | 속도 데드밴드 [m/s]: QP 가 $v=0$ 또는 $|v|\ge v_{\rm dead}$ 만 고른다 (VESC `s_pid_min_erpm` 500 / 4781.5). 0 = 끔 |
 
