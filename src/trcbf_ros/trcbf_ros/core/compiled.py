@@ -204,14 +204,18 @@ if nb is not None:
     @nb.njit(cache=True)
     def mr_rows(x, P, d, eta, k_alpha, OB, CC, CD, CE, CF):
         """mrcbf.mr_rows: ||CC[j] u + CD[j]|| <= CE[j]^T u + CF[j]."""
-        eps = math.sqrt(eta * np.max(np.linalg.eigvalsh(P)))
+        ell = math.sqrt(np.linalg.eigvalsh(P[:2, :2].copy())[1] / P[2, 2])
+        SPS = P.copy()
+        SPS[2, :] *= ell
+        SPS[:, 2] *= ell
+        eps = math.sqrt(eta * np.max(np.linalg.eigvalsh(SPS)))
         G, _ = _g(x[2], d)
         for j in range(OB.shape[0]):
             mx, my = x[0] - OB[j, 0], x[1] - OB[j, 1]
             r = math.sqrt(mx * mx + my * my)
             L2 = k_alpha * (2.0 * r + 2.0 * eps)
-            L3 = 2.0 * math.sqrt(1.0 + (r + eps) ** 2)
-            CC[j, 0, 0], CC[j, 1, 1] = eps * L3, eps * L3
+            L3 = 2.0 * math.sqrt(1.0 + ((r + eps) / ell) ** 2)
+            CC[j, 0, 0], CC[j, 1, 1] = eps * L3, eps * L3 * d
             for i in range(2):
                 CE[j, i] = 2.0 * (G[0, i] * mx + G[1, i] * my)
             CF[j] = k_alpha * (mx * mx + my * my - OB[j, 2] ** 2) - eps * L2

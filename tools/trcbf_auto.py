@@ -248,7 +248,7 @@ class DryCar:
             cfg.update(obs_s=[o[0] for o in sc], obs_d=[o[1] for o in sc], obs_r=[o[2] for o in sc])
         if fault == 'config':
             cfg['k_alpha'] = 1.0
-        meta.update(config=cfg, seed=e['seed'], started=stamp, solver='clarabel (dry), rows ' + ('numba' if yaml_compiled() else 'python'))
+        meta.update(config=cfg, seed=e['seed'], started=stamp, solver='clarabel (dry), rows ' + ('numba' if yaml_compiled() else 'python') + ', ' + MRCBF_VERSION)
 
         def wmeta():
             with open(path[:-4] + '.json', 'w') as f:
@@ -509,6 +509,9 @@ def yaml_compiled():
         return False
 
 
+MRCBF_VERSION = 'mrcbf units 12-31'  # trcbf_ros/core/mrcbf.py VERSION
+
+
 def config_mismatch(meta, e, csv_name, gate=None):
     """json config 실제값 vs 기대 설정. 다른 것 목록. gate = 기대 게이트 번호 (None = 게이트 출발 아님)."""
     c = meta.get('config', {})
@@ -540,6 +543,8 @@ def config_mismatch(meta, e, csv_name, gate=None):
         bad.append(f"solver {meta.get('solver')} ≠ clarabel (빌드가 12-31 이전 코드?)")
     if ('rows numba' in str(meta.get('solver', ''))) != yaml_compiled():
         bad.append(f"solver {meta.get('solver')!r} 가 trcbf.yaml 의 compiled: {yaml_compiled()} 와 다름")
+    if MRCBF_VERSION not in str(meta.get('solver', '')):
+        bad.append(f"solver {meta.get('solver')!r} 에 '{MRCBF_VERSION}' 가 없음 (빌드가 MR-CBF 단위를 맞추기 전 코드?)")
     if meta.get('seed') != e['seed']:
         bad.append(f"seed {meta.get('seed')} ≠ {e['seed']} (같은 launch 에서 다시 출발?)")
     sc = read_scenario(e['scen'])

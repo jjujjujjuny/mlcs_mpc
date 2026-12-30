@@ -215,11 +215,12 @@ class SafetyFilter:
         return compiled
 
     def solver_name(self):
-        """For the run log, e.g. 'clarabel 0.11.1 tol 1e-09'."""
+        """For the run log, e.g. 'clarabel 0.11.1 tol 1e-09, rows numba 0.60.0, mrcbf units 12-31' (all methods)."""
+        from trcbf_ros.core.mrcbf import VERSION
         if self._conic is None:
             return 'exact'
         rows = 'python' if self._kern is None else f'numba {self._kern.nb.__version__}'
-        return f'clarabel {self._conic.version} tol {conic.TOL:g}, rows {rows}'
+        return f'clarabel {self._conic.version} tol {conic.TOL:g}, rows {rows}, {VERSION}'
 
     def _build_conic(self, n_ob):
         if self.method not in SOCP_METHODS:
