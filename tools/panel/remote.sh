@@ -33,7 +33,7 @@
 #                         (~/.mlcs_auto_quiet 파일. 인자 없으면 지금 값. 기본 끔 — 12-03)
 #     quiet               지금 바로 drive.sh quiet (젯슨 VS Code·크롬·RViz 닫기 — 그 안의 Claude 도 꺼진다)
 #     auto start <N> <M> [laps] [gap] [slow] [noclaude] [dry] [gate=<웨이포인트 번호>]
-#                         12-18 실험 N~M 번 자동 진행 (tools/trcbf_auto.py, tmux 세션 'auto'). laps 기본 10 (1~30),
+#                         12-18 실험 N~M 번 자동 진행 (tools/trcbf_auto.py, tmux 세션 'auto'). laps 기본 8 (1~30),
 #                         gap 기본 10 s (3~300). race 가 돌고 있으면 거부. dry = 명령을 부르지 않는 시험
 #                         gate=190 = 게이트 출발 (12-19: 게이트를 지날 때 run 시작, infeasible 끝도 결과로 기록)
 #     auto stop           즉시 정지: 진행기 SIGTERM (halt + Ctrl+C) + 여기서도 halt, 진행기 종료
@@ -109,9 +109,9 @@ lists)
     echo "tracks=$(cd "$ROOT/lab_map/data/tracks" 2>/dev/null && ls -td -- */ | tr -d / | paste -sd,)"
     echo "hyper_models=$(cd "$ROOT/src/mlcs_mpc/config/hyper" 2>/dev/null && ls -- *.npz 2>/dev/null | paste -sd,)"
     echo "trcbf_scenarios=$(cd "$ROOT/src/trcbf_ros/config" 2>/dev/null && ls scenario_*.yaml | sed 's/^scenario_//; s/\.yaml$//' | paste -sd,)"
-    # mrcbf·cccbf·cccbf_eta 용 (파이썬을 띄우지 않고 설치 폴더만 본다)
+    # 안전 필터 solver (12-31 부터 모든 방법이 Clarabel 을 바로 부른다, cvxpy 안 씀 — 파이썬을 띄우지 않고 설치 폴더만 본다)
     #   ★ 12-03: ls -d 는 경로 하나라도 없으면 실패라 '없음' 으로 잘못 나왔다 → 하나라도 있으면 1
-    c=0; for d in "$HOME"/.local/lib/python3*/site-packages/cvxpy /usr/lib/python3/dist-packages/cvxpy /usr/local/lib/python3*/dist-packages/cvxpy; do [ -d "$d" ] && c=1; done; echo "cvxpy=$c"
+    c=0; for d in "$HOME"/.local/lib/python3*/site-packages/clarabel /usr/lib/python3/dist-packages/clarabel /usr/local/lib/python3*/dist-packages/clarabel; do [ -d "$d" ] && c=1; done; echo "clarabel=$c"
     ;;
 usage)
     light
@@ -265,7 +265,7 @@ start)
             done
             [[ "$ts" =~ ^[a-z0-9_]*$ ]] || { echo "✗ scenario: $ts"; exit 1; }
             [ -z "$ts" ] || [ -f "$ROOT/src/trcbf_ros/config/scenario_$ts.yaml" ] || { echo "✗ 시나리오 파일 없음: scenario_$ts.yaml"; exit 1; }
-            [[ "$tm" =~ ^(none|nominal|trcbf|ball|mrcbf|cccbf|cccbf_eta)$ ]] || { echo "✗ method: $tm"; exit 1; }
+            [[ "$tm" =~ ^(none|nominal|trcbf|ball|mrcbf|cccbf|cccbf_eta|bcbf)$ ]] || { echo "✗ method: $tm"; exit 1; }
             [[ "$tv" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v x="$tv" 'BEGIN{exit !(x >= 0.2 && x <= 1.5)}' \
                 || { echo "✗ v_ref (0.2~1.5): $tv"; exit 1; }
             [[ "$tl" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v x="$tl" 'BEGIN{exit !(x >= 0.3 && x <= 2.0)}' \
@@ -325,9 +325,11 @@ auto)
         if [ "$(nice)" != 0 ]; then
             echo "✗ 명령 연결이 nice $(nice) 상태입니다 — 자동 진행을 띄우지 않습니다. 제어판을 닫고 다시 여세요"; exit 1
         fi
-        an="${3:-}"; am="${4:-}"; al="${5:-10}"; ag="${6:-10}"; fl=""; dry=0
-        [[ "$an" =~ ^[0-9]{1,2}$ ]] && [ "$an" -ge 1 ] && [ "$an" -le 40 ] || { echo "✗ 시작 번호 (1~40): $an"; exit 1; }
-        [[ "$am" =~ ^[0-9]{1,2}$ ]] && [ "$am" -ge 1 ] && [ "$am" -le 40 ] || { echo "✗ 끝 번호 (1~40): $am"; exit 1; }
+        an="${3:-}"; am="${4:-}"; al="${5:-8}"; ag="${6:-10}"; fl=""; dry=0
+        nx=$(cd "$ROOT/tools/panel" && python3 -B -c 'import exp_1218 as X; print(X.N_EXP)' 2>/dev/null); np=""
+        [[ "$nx" =~ ^[0-9]{1,2}$ ]] || { echo "✗ 실험 표 (tools/panel/exp_1218.py) 를 못 읽음"; exit 1; }
+        [[ "$an" =~ ^[0-9]{1,2}$ ]] && [ "$an" -ge 1 ] && [ "$an" -le "$nx" ] || { echo "✗ 시작 번호 (1~$nx): $an"; exit 1; }
+        [[ "$am" =~ ^[0-9]{1,2}$ ]] && [ "$am" -ge 1 ] && [ "$am" -le "$nx" ] || { echo "✗ 끝 번호 (1~$nx): $am — 제어판 (노트북) 이 옛 버전?"; exit 1; }
         [ "$an" -le "$am" ] || { echo "✗ 시작 번호 $an > 끝 번호 $am"; exit 1; }
         [[ "$al" =~ ^[0-9]{1,2}$ ]] && [ "$al" -ge 1 ] && [ "$al" -le 30 ] || { echo "✗ 바퀴 수 (1~30): $al"; exit 1; }
         [[ "$ag" =~ ^[0-9]{1,3}$ ]] && [ "$ag" -ge 3 ] && [ "$ag" -le 300 ] || { echo "✗ 간격 (3~300 s): $ag"; exit 1; }
@@ -338,9 +340,12 @@ auto)
                 dry) fl="$fl --dry"; dry=1 ;;
                 gate=*) [[ "${a#gate=}" =~ ^[0-9]{1,4}$ ]] || { echo "✗ $a (gate=<웨이포인트 번호>)"; exit 1; }
                         fl="$fl --gate ${a#gate=}" ;;
-                *) echo "✗ auto start 옵션: $a (slow noclaude dry gate=N 만)"; exit 1 ;;
+                nexp=*) np="${a#nexp=}" ;;
+                *) echo "✗ auto start 옵션: $a (slow noclaude dry gate=N nexp=N 만)"; exit 1 ;;
             esac
         done
+        # 12-31: 제어판의 실험 표와 젯슨의 표가 같은지 (번호 → 방법이 달라지면 안 된다)
+        [ "$np" = "$nx" ] || { echo "✗ 제어판의 실험 수 '${np:-없음}' ≠ 젯슨 $nx — 노트북을 같은 커밋으로 맞추고 BCBF 값을 확인하세요 (터미널에서 직접이면 nexp=$nx 를 붙인다)"; exit 1; }
         if [ -n "$(auto_pids)" ]; then echo "✗ 자동 진행이 이미 돌고 있습니다 — auto stop 먼저"; exit 1; fi
         if pgrep -f 'remote\.sh auto stop' >/dev/null 2>&1; then
             echo "✗ 이전 자동 진행을 아직 정리 중입니다 — 몇 초 뒤 다시 누르세요"; exit 1

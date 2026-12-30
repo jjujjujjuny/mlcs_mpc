@@ -96,7 +96,8 @@ class Config:
     obs_r: list = field(default_factory=lambda: [0.12, 0.12, 0.12])
     obs_lateral: float = -1.0
     # filter
-    method: str = 'trcbf'              # none | nominal | trcbf | ball | mrcbf | cccbf | cccbf_eta (the last three need cvxpy)
+    method: str = 'trcbf'              # none | nominal | trcbf | ball | mrcbf | cccbf | cccbf_eta | bcbf (all but none: Clarabel)
+    compiled: bool = False             # obstacle rows compiled with numba (core/compiled.py)
     w_omega: float = 1.0               # steering cost weight: (v - v_des)^2 + w_omega (omega - omega_des)^2
     margin: bool = False               # trcbf: margin c(t) of Corollary 2 (False: c = 1); see README
     margin_bound: str = 'v7'           # eta'_k of Lemma 2: v7 = min{(sqrt(rho eta) + sqrt(kappa eta_bar))^2,
@@ -286,7 +287,8 @@ class TrcbfController:
                                    cfg.k_alpha, self.eta, cfg.v_min, cfg.v_max, self.delta_max,
                                    w_omega=cfg.w_omega, reverse=cfg.reverse, v_rev=cfg.v_rev(),
                                    v_dead=cfg.v_dead, alpha_form=cfg.alpha_form,
-                                   alpha_a=cfg.alpha_a, lifted=cfg.lifted, gamma=cfg.gamma)
+                                   alpha_a=cfg.alpha_a, lifted=cfg.lifted, gamma=cfg.gamma,
+                                   compiled=cfg.compiled)
         self.pursuit = PurePursuit(path_xy, cfg.wheelbase, cfg.d, cfg.lookahead, cfg.v_ref,
                                    self.delta_max)
         self.ekf = PoseEKF(cfg.d, self.Q, self.Q_v, lifted=cfg.lifted, sigma_r=cfg.sigma_r)
@@ -435,6 +437,7 @@ class TrcbfController:
             'ud_v': u_des[0], 'ud_w': u_des[1], 'u_v': u_applied[0], 'u_w': u_applied[1],
             'delta': delta, 'feasible': int(res.feasible), 'cone': res.cone, 'bench': int(bench),
             'n_active': res.n_active, 'solve_ms': 1e3 * res.solve_time,
+            'solver_iter': res.iterations, 'solver_odd': int(res.solver_odd),
         }
         heading = np.array([math.cos(x_true[2]), math.sin(x_true[2])])
         if cfg.lifted:                                    # the filter's own state, for offline replay

@@ -27,6 +27,47 @@ launch 는 mlcs_mpc `track_viz` 에도 같은 `state_ref` 를 넘겨, RViz 의 �
 새 지시는 이 절의 맨 위에 쌓는다. 항목마다 무엇을 몇 번, 어떤 순서로 돌릴지만 적고, 설정의 뜻은 아래 "설정" 절에 있다.
 로그는 지금처럼 `data/runs/runs_<날짜>_trcbf.tar.gz` 로 올린다.
 
+### 2026-12-31 작성 — 실험 1, 2 를 모두 같은 코드로 다시 (48 run)
+
+12-22 까지 MR-CBF 와 CC-CBF 는 cvxpy 를 거쳐 풀어서, 계산이 TRCBF 보다 약 7 ms 늦었다. 이번에는 네 방법이 모두 같은
+코드로 Clarabel 을 바로 부르고, 제약식 계산은 네 방법 모두 numba 로 컴파일한다 (`trcbf.yaml` 의 `compiled: true`,
+논문 Table III 와 같은 조건). BCBF 도 넣는다. 속도, $k_\alpha$, 장면, seed, noise 는 12-22 와 같다.
+실험 2 (margin) 도 같은 코드로 다시 돈다. 논문의 모든 실차 결과를 한 코드, 한 날에 얻는다.
+
+| 번호 | noise | seed 마다 순서 |
+|---|---|---|
+| 1~16 | aniso, seed 1~4 | trcbf → mrcbf → cccbf_eta → bcbf |
+| 17~32 | iso, seed 1~4 | trcbf → mrcbf → cccbf_eta → bcbf |
+| 33~48 | iso, seed 1~8 (장면 side030) | trcbf margin 끔 (M0) → margin 켬 (M1) |
+
+- **run 당 8 바퀴** (12-22 까지 10).
+- BCBF 를 빼기로 하면 시작하기 **전에** `tools/panel/exp_1218.py` 의 `BCBF = True` 를 `False` 로 바꾼다. 그러면 실험 1 이 1~24,
+  실험 2 가 25~40 번이고 번호가 12-22 와 같다. 제어판을 켜는 노트북과 젯슨이 같은 값이어야 한다. 도는 중에는 바꾸지 않는다.
+
+**시작 전**
+
+1. 젯슨 `~/mlcs_mpc` (`main`) 에 `trcbf` 를 합치고 빌드한다:
+   `git pull && git merge origin/trcbf`, 그다음
+   `cd ~/f1tenth_ws && colcon build --symlink-install --packages-select trcbf_ros && source install/setup.bash`.
+2. 제어판을 켜는 노트북의 `mlcs_mpc` 도 젯슨과 같은 커밋으로 맞추고 제어판을 다시 켠다. 번호의 뜻이 바뀌었다 (4 번이 이제 bcbf).
+3. numba 를 설치하고 확인한다 (cvxpy 는 이제 쓰지 않는다). numpy 가 1.26.x 그대로인지 꼭 본다:
+   `python3 -m pip install --user "numba==0.60.0" "numpy<2"`
+   `python3 -c "import numpy, scipy, clarabel, numba; print(numpy.__version__, scipy.__version__, clarabel.__version__, numba.__version__)"`
+   `python3 ~/mlcs_mpc/src/trcbf_ros/test/test_core.py compiled clarabel program bcbf every`  (모두 ✓, skipped 는 cvxpy 만)
+   numba 가 설치되지 않으면 `trcbf.yaml` 의 `compiled: true` 를 `false` 로 바꾸고 48 run 을 모두 그렇게 돈다. 섞지 않는다.
+4. 젯슨에 띄운 다른 프로그램을 모두 끈다: `./drive.sh quiet`.
+5. 거치대에서 네 방법을 한 번씩 띄운다: `./drive.sh trcbf bench:=true method:=trcbf` (이어서 `mrcbf`, `cccbf_eta`, `bcbf`).
+   처음 띄울 때는 컴파일하느라 수십 초 걸릴 수 있다 (다음부터는 저장된 것을 쓴다).
+   로그 json 의 `solver` 가 `clarabel …, rows numba 0.60.0`, `d` 0.175, `r_car` 0.3 인지, csv 의 `solve_ms` 가 20 보다 충분히 작은지 본다.
+6. 바닥의 장애물 원 (실험 1 은 arc015, 실험 2 는 side030), 녹화, 배터리는 12-18 절과 같다. 배터리는 가득 채워서 시작한다.
+
+**run**: 제어판 '자동 진행' 1~32 를 돌고, 장애물 표시와 배터리를 바꾼 뒤 33~48 을 돈다. 터미널에서는
+`tools/panel/remote.sh auto start 1 32 8 10 gate=190 nexp=48`, 그다음 `… auto start 33 48 8 10 gate=190 nexp=48` (게이트는 12-22 와 같은 값).
+QP infeasible 로 멈춘 run 은 결과이므로 그대로 기록하고 다음 번호로 넘어간다. 다시 돌리는 것은 장비 문제 (mocap 끊김, 조이스틱
+개입, 정체가 아닌 고장) 뿐이고, 결과를 보고 다시 돌리지 않는다.
+
+**끝나고**: 로그를 `trcbf` 브랜치에 `data/runs/runs_<날짜>_trcbf.tar.gz` 로 올리고, 다시 돌린 run 은 이유와 시각을 적어 둔다.
+
 ### 2026-12-22 작성 — 차를 덮는 원을 줄여 12-18 의 40 run 을 다시
 
 바뀐 것은 `config/trcbf.yaml` 의 두 값뿐이다. 속도, $k_\alpha$, 장면, seed, 명령은 12-18 과 같다.
@@ -202,7 +243,9 @@ margin 은 꺼진 채다).
 | `trcbf_ros/core/filter.py` | 모든 method 의 장애물 행, 입력 집합 (전진·후진 cone, 데드밴드), steering cost weight 를 넣은 QP·SOCP |
 | `trcbf_ros/core/mrcbf.py` | MR-CBF baseline 의 행 (장애물마다 second-order cone) |
 | `trcbf_ros/core/cccbf.py` | CC-CBF baseline 의 행 (1차 근사 Gaussian chance constraint, 장애물마다 second-order cone) |
-| `trcbf_ros/core/socp.py` | MR-CBF, CC-CBF 가 같이 쓰는 SOCP 풀이 (cvxpy + Clarabel) |
+| `trcbf_ros/core/conic.py` | 모든 방법이 같이 쓰는 풀이: Clarabel 을 바로 부른다 (12-31, 전에는 `socp.py` 가 cvxpy 를 거쳤다) |
+| `trcbf_ros/core/bcbf.py` | BCBF 제약식 (12-31) |
+| `trcbf_ros/core/compiled.py` | 네 방법의 제약식을 numba 로 컴파일한 것 (12-31, `compiled: true`) |
 | `trcbf_ros/core/scenario.py` | 시나리오 (경로 + 장애물) 읽기, 경로 만들기, 미리보기 |
 | `trcbf_ros/core/qp.py` | 2변수 QP 를 정확히 (볼록 다각형 위 사영, 반복 없음) |
 | `trcbf_ros/core/pursuit.py` | pure pursuit |
@@ -233,8 +276,8 @@ ros2 launch trcbf_ros trcbf.launch.py bench:=true
 # ④ 주행 (run 마다 로그 하나, noise seed = seed + run 번호)
 ros2 launch trcbf_ros trcbf.launch.py method:=trcbf noise:=aniso seed:=0 max_time:=60 tag:=S2
 
-# 비교 방법: method:=ball (TRCBF-ball), method:=mrcbf (MR-CBF), method:=cccbf (CC-CBF), method:=cccbf_eta (CC-CBF, TRCBF 와 같은 여유)
-#   — mrcbf·cccbf·cccbf_eta 는 아래 cvxpy 설치 필요.
+# 비교 방법: method:=ball (TRCBF-ball), method:=mrcbf (MR-CBF), method:=cccbf (CC-CBF), method:=cccbf_eta (CC-CBF, TRCBF 와 같은 여유), method:=bcbf (BCBF)
+#   — none 을 뺀 모든 방법이 clarabel 을 쓴다 (아래 설치).
 #   모든 방법이 같은 설정 (입력 집합, 데드밴드, k_alpha, gamma) 으로 돈다
 ros2 launch trcbf_ros trcbf.launch.py method:=ball tag:=S2
 
@@ -273,15 +316,15 @@ end: {laps: 1, time_limit: 60}
 - 미리보기는 `python3 -m trcbf_ros.core.scenario side030 /tmp/side030.png` 로 만든다. TRCBF 저장소의 시뮬레이션
   (`twin.py`) 도 같은 파일을 읽는다.
 
-MR-CBF 나 CC-CBF 를 쓸 때만 젯슨에 cvxpy 와 Clarabel 을 설치한다. 젯슨의 numpy 는 1.26.x 로 묶여 있어서
+젯슨에 Clarabel 을 설치한다 (12-31 부터 none 을 뺀 모든 방법이 쓴다, cvxpy 는 필요 없다. 12-03 에 이미 설치했다). 젯슨의 numpy 는 1.26.x 로 묶여 있어서
 (2.x 면 cv2 와 colcon 이 깨진다) 같이 고정한다.
 
 ```bash
-python3 -m pip install --user cvxpy clarabel "numpy<2"
+python3 -m pip install --user clarabel "numpy<2"
 ```
 
-다른 method 는 설치 없이 돈다. 맥 (M4) 에서 한 주기 풀이 시간 중앙값은 MR-CBF·CC-CBF 약 0.8 ms, TRCBF
-0.34 ms 였다 (전진·후진 cone 과 정지 후보 포함). 젯슨에서는 로그의 `solve_ms` 로 확인한다. 제어 주기는 20 ms 다.
+노트북 (M4) 에서 12-22 로그의 상태로 잰 한 주기 풀이 시간 중앙값은 BCBF 0.10, TRCBF 0.10, MR-CBF 0.11,
+CC-CBF 0.12 ms 다 (전진·후진 cone 과 정지 후보 포함, `compiled: true`). 젯슨에서는 로그의 `solve_ms` 로 확인한다. 제어 주기는 20 ms 다.
 
 ## 설정 (`config/trcbf.yaml`)
 
@@ -407,7 +450,7 @@ cd src/trcbf_ros && python3 -m trcbf_ros.core.sim --path ../mlcs_mpc/waypoints/1
 ```
 
 `core/sim.py` 는 `config/trcbf.yaml` 을 읽어 모든 method 를 데드밴드까지 같은 설정으로 돌린다 (mrcbf, cccbf, cccbf_eta 는
-cvxpy 가 있을 때만). 상태를 (x, y, cos θ, sin θ) 로 두면 margin $c(t)$, ball, mrcbf 는 건너뛴다.
+Clarabel 필요). 상태를 (x, y, cos θ, sin θ) 로 두면 margin $c(t)$, ball, mrcbf 는 건너뛴다.
 
 ## 알려진 문제
 

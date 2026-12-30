@@ -1,23 +1,32 @@
-"""12-18 최종 세션 40 run 표 (src/trcbf_ros README "2026-12-18 작성 — 최종 세션") — 한 곳.
+"""12-31 세션 표 (src/trcbf_ros README "2026-12-31 작성") — 한 곳. 파일 이름은 import 때문에 12-18 그대로 둔다.
 
 제어판 (car_panel.py, 노트북 PyQt) 과 젯슨 자동 진행기 (tools/trcbf_auto.py) 가 같이 import 한다.
 PyQt·ROS 없이 돈다 (젯슨에서 시험 가능).
 
-  실험 1 (1~24)  arc015, aniso 1~12 / iso 13~24, seed 1~4 × (trcbf AT/IT, mrcbf AM/IM, cccbf_eta AC/IC)
-  실험 2 (25~40) side030 trcbf iso, seed 1~8 × (margin 끔 M0, 켬 M1)
-  모두 v_ref 1.5 · lookahead 0.99 · k_alpha 5. aniso 대체 (slow) 면 1~12 번만 1.0 · 0.83 · 3.
+  실험 1  arc015, aniso 다음 iso, seed 1~4 × (trcbf AT/IT, mrcbf AM/IM, cccbf_eta AC/IC, bcbf AB/IB), 8 바퀴
+          BCBF = True 면 1~32 번 (aniso 1~16), False 면 1~24 번 (aniso 1~12, 12-22 와 같은 번호)
+  모두 v_ref 1.5 · lookahead 0.99 · k_alpha 5. aniso 대체 (slow) 면 aniso 번호만 1.0 · 0.83 · 3.
+  실험 2  side030, trcbf iso, seed 1~8 × (margin 끔 M0, 켬 M1), 8 바퀴 — 실험 1 바로 뒤 번호 (33~48, BCBF = False 면 25~40)
+          모든 실차 결과를 같은 코드 (Clarabel, numba) 로 얻으려고 같이 다시 돈다.
+  12-22 까지의 표는 git 0ccc88c 에 있다.
 """
 import re
 
+# ★ BCBF 를 넣을지 — 세션을 시작하기 전에 정하고, 도는 중에는 바꾸지 않는다 (번호가 달라진다).
+# 제어판 (노트북) 과 젯슨이 같은 값이어야 한다.
+BCBF = True
+LAPS = 8                    # run 당 바퀴 수 (12-22 까지 10)
+_METHODS = (('trcbf', 'T'), ('mrcbf', 'M'), ('cccbf_eta', 'C')) + ((('bcbf', 'B'),) if BCBF else ())
+
 # (장면, method, noise, seed, tag, margin)
-EXP_1218 = ([('arc015', m, nz, sd, ('A' if nz == 'aniso' else 'I') + t, False)
-             for nz in ('aniso', 'iso') for sd in (1, 2, 3, 4)
-             for m, t in (('trcbf', 'T'), ('mrcbf', 'M'), ('cccbf_eta', 'C'))]
-            + [('side030', 'trcbf', 'iso', sd, 'M1' if mg else 'M0', mg)
-               for sd in range(1, 9) for mg in (False, True)])
-N_EXP = len(EXP_1218)       # 40
-SLOW_LAST = 12              # aniso 대체 (1.0 m/s) 가 적용되는 마지막 번호
-ANISO_CHECK = (1, 2, 3)     # README: 이 중 하나라도 멈추거나 infeasible 이면 1~12 를 1.0 m/s 로 처음부터
+EXP_1218 = [('arc015', m, nz, sd, ('A' if nz == 'aniso' else 'I') + t, False)
+            for nz in ('aniso', 'iso') for sd in (1, 2, 3, 4)
+            for m, t in _METHODS]
+N_EXP1 = len(EXP_1218)      # 실험 1 의 마지막 번호: 32 (BCBF) 또는 24
+EXP_1218 += [('side030', 'trcbf', 'iso', sd, 'M1' if mg else 'M0', mg) for sd in range(1, 9) for mg in (False, True)]
+N_EXP = len(EXP_1218)       # 48 (BCBF) 또는 40
+SLOW_LAST = N_EXP1 // 2     # aniso 대체 (1.0 m/s) 가 적용되는 마지막 번호
+ANISO_CHECK = tuple(range(1, len(_METHODS) + 1))   # seed 1 의 aniso run
 
 
 def exp_spec(n, slow=False):
@@ -31,8 +40,7 @@ def exp_spec(n, slow=False):
 
 def exp_label(n):
     sc, m, nz, sd, tag, mg = EXP_1218[n - 1]
-    part = '실험1' if n <= 24 else '실험2'
-    return f'{n:2d}  {part} {sc} {m} {nz} seed {sd} {tag}' + (' margin' if mg else '')
+    return f'{n:2d}  실험{1 if n <= N_EXP1 else 2} {sc} {m} {nz} seed {sd} {tag}' + (' margin' if mg else '')
 
 
 def trcbf_opts(ka, noise, margin, seed, tag='', exp=0, reverse=True, qv=True, dead=True, gamma='0.95'):
@@ -81,7 +89,7 @@ def run_tag(n, slow=False):
 
 # ───────── 자동 진행 (remote.sh auto …) — 제어판이 쓰는 순수 함수 ─────────
 
-def auto_start_args(start, end, laps=10, gap=10, slow=False, claude=True, dry=False, gate=None):
+def auto_start_args(start, end, laps=LAPS, gap=10, slow=False, claude=True, dry=False, gate=None):
     """remote.sh auto start 인자. 틀리면 ValueError (제어판이 경고로 띄운다). gate = 게이트 웨이포인트 번호."""
     start, end, laps, gap = int(start), int(end), int(laps), int(gap)
     if not (1 <= start <= N_EXP and 1 <= end <= N_EXP):
@@ -103,6 +111,7 @@ def auto_start_args(start, end, laps=10, gap=10, slow=False, claude=True, dry=Fa
         if not 0 <= int(gate) <= 9999:
             raise ValueError('게이트 번호는 0~9999')
         a.append(f'gate={int(gate)}')
+    a.append(f'nexp={N_EXP}')      # remote.sh 가 젯슨의 표와 대조한다 (노트북이 옛 버전이거나 BCBF 가 다르면 거부)
     return a
 
 

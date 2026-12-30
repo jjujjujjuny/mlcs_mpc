@@ -9,9 +9,9 @@ the original), and local Lipschitz constants over the eps-ball around xhat:
     L_{alpha o h} = k_alpha (2 r + 2 eps),   L_{L_g h} = 2 sqrt(1 + (r + eps)^2),   r = ||phat - c_j||.
 Same rows as the simulation study (experiments/car_sim/compare.py mr_rows, MRSolver). Written for the pose state
 and the disc at the control point (ell = 0) with linear alpha; the input set, the speed deadband and the solver are
-shared with CC-CBF (core/socp.py, filter.py).
+shared with CC-CBF (core/conic.py, filter.py).
 
-As a second-order cone of core/socp.py:  ||(eps L_{L_g h}) I u|| <= L_g h(xhat) u + k_alpha h(xhat) - eps L_{alpha o h}.
+As a second-order cone of core/conic.py:  ||(eps L_{L_g h}) I u|| <= L_g h(xhat) u + k_alpha h(xhat) - eps L_{alpha o h}.
 """
 
 import math
@@ -19,7 +19,7 @@ import math
 import numpy as np
 
 from trcbf_ros.core.model import g_matrix
-from trcbf_ros.core.socp import CHECK_TOL, soc_slack  # noqa: F401  (re-exported for callers of the old module)
+from trcbf_ros.core.conic import CHECK_TOL, soc_slack  # noqa: F401  (re-exported for callers of the old module)
 
 SOC_DIM = 2
 
@@ -30,7 +30,7 @@ def mr_eps(P, eta):
 
 
 def mr_rows(obstacles, xhat, P, eta, k_alpha, d):
-    """[(C, d, e, f)] per obstacle: ||C u + d|| <= e^T u + f (core/socp.py)."""
+    """[(C, d, e, f)] per obstacle: ||C u + d|| <= e^T u + f (core/conic.py)."""
     eps = mr_eps(P, eta)
     G = g_matrix(xhat[2], d)
     rows = []

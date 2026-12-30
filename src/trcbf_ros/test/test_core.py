@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_core.py — trcbf_ros/core 시험 (ROS 불필요, numpy 만).
+"""test_core.py — trcbf_ros/core 시험 (ROS 불필요, numpy·scipy·clarabel).
 
   python3 src/trcbf_ros/test/test_core.py            # 전부
   python3 src/trcbf_ros/test/test_core.py row qp     # 이름에 'row' 나 'qp' 가 든 시험만
@@ -17,7 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PKG = os.path.dirname(HERE)
 sys.path.insert(0, PKG)
 
-from trcbf_ros.core import qp  # noqa: E402
+from trcbf_ros.core import conic, qp  # noqa: E402
 from trcbf_ros.core.controller import Config, TrcbfController, load_config  # noqa: E402
 from trcbf_ros.core.ekf import MeasurementSource, PoseEKF, meas_cov  # noqa: E402
 from trcbf_ros.core.filter import (CONE_FORWARD, CONE_REVERSE, CONE_STOP, H_OBS, SOCP_METHODS, Obstacle,  # noqa: E402
@@ -403,15 +403,8 @@ def test_deadband_input_set():
 
 def test_every_filter_satisfies_its_constraints():
     """The returned u lies in the chosen cone (or is the deadband's stop) and satisfies the method's own obstacle
-    constraints (mrcbf, cccbf, cccbf_eta: their second-order cones; skipped without cvxpy), without and with the
-    deadband."""
-    import importlib.util
-    methods = ['nominal', 'trcbf', 'ball']
-    if importlib.util.find_spec('cvxpy') is not None:
-        methods += ['mrcbf', 'cccbf', 'cccbf_eta']
-    else:
-        print('  (mrcbf, cccbf, cccbf_eta skipped: cvxpy not installed)')
-    from trcbf_ros.core.socp import soc_slack
+    constraints (mrcbf, cccbf, cccbf_eta: their second-order cones), without and with the deadband."""
+    methods = ['nominal', 'trcbf', 'ball', 'bcbf', 'mrcbf', 'cccbf', 'cccbf_eta']
     rng = np.random.default_rng(18)
     obs = [Obstacle(0.0, 0.0, 0.47), Obstacle(0.9, 0.6, 0.47)]
     Q = np.diag([2e-3, 2e-3, 5e-3])
@@ -435,11 +428,12 @@ def test_every_filter_satisfies_its_constraints():
                 assert np.all(np.array(A_in) @ res.u >= np.array(b_in) - 1e-7), (meth, res.u)
                 assert abs(res.u[0]) >= vd - 1e-7, (meth, res.u)
             if meth in SOCP_METHODS:
-                assert np.all(soc_slack(f.soc_rows(x, P), res.u) >= -1e-5), meth
+                assert np.all(conic.soc_slack(f.soc_rows(x, P), res.u) >= -1e-5), meth
             else:
                 rows = {'nominal': lambda: f.nominal_rows(x),
                         'trcbf': lambda: f.trcbf_rows(x, P, 1.0, 0.0, Q),
-                        'ball': lambda: f.ball_rows(x, P, Q)}[meth]()
+                        'ball': lambda: f.ball_rows(x, P, Q),
+                        'bcbf': lambda: f.bcbf_rows(x, P, Q)}[meth]()
                 assert np.all(np.array(rows[0]) @ res.u >= np.array(rows[1]) - 1e-7), (meth, res.u)
         assert n_ok > 20, (meth, n_ok)
 
@@ -828,11 +822,7 @@ def test_closed_loop_blocked_path_with_reverse():
         s = summarize(rows, len(base.obs_s))
         assert not s['unsafe'], (meth, '11-30', s)
         assert any(r['cone'] == CONE_REVERSE for r in rows), (meth, '11-30: backs up')
-    import importlib.util
-    if importlib.util.find_spec('cvxpy') is None:
-        print('  (mrcbf skipped: cvxpy not installed)')
-        return
-    for meth in SOCP_METHODS:                     # the yaml settings, deadband included
+    for meth in (*SOCP_METHODS, 'bcbf'):                     # the yaml settings, deadband included
         rows = simulate(replace(base, method=meth), path, 0, 6.0, process_noise=False)
         s = summarize(rows, len(base.obs_s))
         g = np.array([[r['gt_x'], r['gt_y']] for r in rows])
@@ -919,10 +909,6 @@ def test_cccbf_chance_level():
 def test_cccbf_eta_uses_the_trcbf_radius():
     """cccbf_eta: the CC-CBF rows with z = sqrt(eta), TRCBF's ellipsoid radius (2.80 at gamma 0.95, 3 dof), so its
     cone is cccbf's cone scaled by sqrt(eta) / z_gamma; cccbf keeps z_gamma = Phi^-1(gamma)."""
-    import importlib.util
-    if importlib.util.find_spec('cvxpy') is None:
-        print('  (cccbf_eta skipped: cvxpy not installed)')
-        return
     eta = chi2_ppf(3, 0.95)
     obs = [Obstacle(0.0, 0.0, 0.44)]
     cc = SafetyFilter(obs, 'cccbf', 0.2, 0.33, 2.0, eta, 0.0, 1.0, 0.38, gamma=0.95)
@@ -1251,6 +1237,163 @@ def test_nominal_command_rate_limited():
     assert ctrl.delta_prev == delta
     ctrl.reset(0.0, (1.0, 0.3, 0.0), 0, delta_prev=delta)  # 게이트 출발: 조향을 이어받는다
     assert ctrl.delta_prev == delta
+
+
+# ── 같은 solver (12-31): 모든 방법이 Clarabel 을 바로 부른다 ─────────────
+CAR = dict(d=0.175, L=0.33, k_alpha=5.0, eta=ETA3, v_min=0.0, v_max=1.5, delta_max=0.3776, w_omega=0.1,
+           reverse=True, v_rev=0.5, v_dead=0.105, gamma=0.95)
+
+
+def _car_filter(obs, meth, **kw):
+    c = dict(CAR, **kw)
+    return SafetyFilter(obs, meth, c['d'], c['L'], c['k_alpha'], c['eta'], c['v_min'], c['v_max'], c['delta_max'],
+                        w_omega=c['w_omega'], reverse=c['reverse'], v_rev=c['v_rev'], v_dead=c['v_dead'],
+                        gamma=c['gamma'], solver=c.get('solver', 'clarabel'), compiled=c.get('compiled', False))
+
+
+def _car_state(rng, rho):
+    r, th = rho + rng.uniform(-0.05, 0.8), rng.uniform(-math.pi, math.pi)
+    x = np.array([r * math.cos(th), r * math.sin(th), rng.uniform(-math.pi, math.pi)])
+    lo, hi = sorted(rng.uniform(-0.38, 0.38, 2))
+    return x, rand_spd(rng, 0.03), np.array([rng.uniform(0.3, 1.5), rng.uniform(-3, 3)]), lo, hi
+
+
+def test_clarabel_matches_exact_projection():
+    """trcbf, bcbf, ball, nominal at the car settings: Clarabel and the exact projection of core/qp.py (the car until
+    12-22) return the same feasibility, cone and input."""
+    rng = np.random.default_rng(31)
+    ob = Obstacle(0.0, 0.0, 1.1)
+    Q, Q_v = 1e-4 * np.diag([2.0, 2.0, 5.0]), 1e-3 * np.diag([8.0, 8.0, 20.0])
+    for meth in ('trcbf', 'bcbf', 'ball', 'nominal'):
+        fc, fe = _car_filter([ob], meth), _car_filter([ob], meth, solver='exact')
+        n, n_active, worst = 0, 0, 0.0
+        for _ in range(1500):
+            x, P, u_des, lo, hi = _car_state(rng, 1.1)
+            a, b = (f.solve(u_des, x, P, Q=Q, Q_v=Q_v, lo=lo, hi=hi) for f in (fc, fe))
+            assert a.feasible == b.feasible, (meth, x, P)
+            if not a.feasible:
+                continue
+            assert a.cone == b.cone or abs(_cost(a.u, u_des) - _cost(b.u, u_des)) < 1e-7, (meth, a, b)
+            if a.cone == b.cone:
+                worst = max(worst, float(np.abs(a.u - b.u).max()))
+                n, n_active = n + 1, n_active + (b.n_active > 0)
+        # a cost gap of 1e-9 allows an input difference of sqrt(1e-9 / w_omega) = 1e-4
+        assert worst < 1e-4 and n > 500 and n_active > 50, (meth, worst, n, n_active)
+        print(f'  {meth}: {n} states, largest input difference {worst:.1e}')
+
+
+def _cost(u, u_des):
+    return float((u[0] - u_des[0]) ** 2 + CAR['w_omega'] * (u[1] - u_des[1]) ** 2)
+
+
+def test_clarabel_matches_cvxpy():
+    """mrcbf, cccbf_eta: the direct call and cvxpy (the car until 12-22) return the same input on each cone."""
+    import importlib.util
+    if importlib.util.find_spec('cvxpy') is None:
+        print('  (skipped: cvxpy not installed, it is not needed on the car)')
+        return
+    import cvxpy as cp
+    rng = np.random.default_rng(37)
+    ob = Obstacle(0.0, 0.0, 1.1)
+    for meth in ('mrcbf', 'cccbf_eta'):
+        f = _car_filter([ob], meth)
+        n, worst = 0, 0.0
+        for _ in range(60):
+            x, P, u_des, lo, hi = _car_state(rng, 1.1)
+            rows = f.soc_rows(x, P)
+            for fwd in f.cones:
+                A, b = f.input_rows(lo, hi, fwd)
+                u, ok = f._conic.solve(u_des, A, b, rows)
+                v = cp.Variable(2)
+                (C, d, e, g), = rows
+                prob = cp.Problem(cp.Minimize(cp.square(v[0] - u_des[0]) + CAR['w_omega'] * cp.square(v[1] - u_des[1])),
+                                  [np.array(A) @ v >= np.array(b), cp.SOC(e @ v + g, C @ v + d)])
+                prob.solve(solver=cp.CLARABEL)
+                assert ok == (prob.status in ('optimal', 'optimal_inaccurate')), (meth, ok, prob.status)
+                if ok:
+                    n, worst = n + 1, max(worst, float(np.abs(u - v.value).max()))
+        assert n > 30 and worst < 1e-3, (meth, n, worst)      # cvxpy runs Clarabel at its default 1e-8
+        print(f'  {meth}: {n} programs, largest input difference {worst:.1e}')
+
+
+def test_program_reports_infeasible():
+    """Contradicting rows and non-finite data are infeasible, not an exception."""
+    f = _car_filter([Obstacle(0.0, 0.0, 1.1)], 'trcbf')
+    A, b = f.input_rows(-0.2, 0.2, True)
+    A, b = np.vstack([A, [[-1.0, 0.0]]]), np.append(b, 0.5)                # v >= 0.105 and v <= -0.5
+    assert not f._conic.solve(np.array([1.0, 0.0]), A, b)[1]
+    b[-1] = math.nan
+    assert not f._conic.solve(np.array([1.0, 0.0]), A, b)[1]
+
+
+def test_compiled_rows_match_python():
+    """compiled = True: the same rows, inputs and logged values as the interpreted path, all four methods, with one and
+    three obstacles, with and without the margin terms (trcbf)."""
+    from trcbf_ros.core import compiled
+    if not compiled.available():
+        print('  (skipped: numba not installed; set compiled: false in trcbf.yaml or install it)')
+        return
+    rng = np.random.default_rng(43)
+    Q, Q_v = 1e-4 * np.diag([2.0, 2.0, 5.0]), 1e-3 * np.diag([8.0, 8.0, 20.0])
+    for obs in ([Obstacle(0.0, 0.0, 1.1)], [Obstacle(0.0, 0.0, 1.1), Obstacle(2.2, 0.4, 0.5), Obstacle(-1.0, 1.9, 0.6)]):
+        K = len(obs)
+        for meth in ('trcbf', 'mrcbf', 'cccbf', 'cccbf_eta', 'bcbf'):
+            fp, fc = _car_filter(obs, meth), _car_filter(obs, meth, compiled=True)
+            assert 'numba' in fc.solver_name() and 'python' in fp.solver_name()
+            n = 0
+            for i in range(400):
+                x, P, u_des, lo, hi = _car_state(rng, 1.1)
+                kw = dict(Q=Q, Q_v=Q_v if i % 3 else None, lo=lo, hi=hi)
+                if meth == 'trcbf' and i % 2:
+                    kw.update(c=rng.uniform(1, 2), c_dot=rng.uniform(0, 10), psi=rng.uniform(0, 0.1, K),
+                              psi_dot=rng.uniform(-0.5, 0.5, K))
+                if meth in SOCP_METHODS:
+                    for r1, r2 in zip(fp.soc_rows(x, P), fc._compiled_soc(x, P), strict=True):
+                        assert all(np.allclose(p, q, rtol=1e-10, atol=1e-12) for p, q in zip(r1, r2, strict=True)), meth
+                a, b = fp.solve(u_des, x, P, **kw), fc.solve(u_des, x, P, **kw)
+                assert a.feasible == b.feasible and a.cone == b.cone, (meth, x, P)
+                n += a.feasible
+                # rows equal to roundoff; the interior-point path amplifies it, up to the solver tolerance
+                assert np.abs(a.u - b.u).max() < 1e-4, (meth, a.u, b.u)
+                for p, q in zip(a.obstacles, b.obstacles, strict=True):
+                    assert p.case == q.case, (meth, p, q)
+                    for name in ('B', 'lam', 's_v'):
+                        assert np.allclose(getattr(p, name), getattr(q, name), rtol=1e-8, atol=1e-12, equal_nan=True), name
+                if meth in ('trcbf', 'bcbf'):
+                    ka = dict(xhat=x, P=P, c=kw.get('c', 1.0), c_dot=kw.get('c_dot', 0.0), Q=Q, Q_v=kw['Q_v'],
+                              psi=kw.get('psi'), psi_dot=kw.get('psi_dot'))
+                    A2, b2, _ = fc._compiled_affine(**ka)
+                    A1, b1, _ = fp.trcbf_rows(**ka) if meth == 'trcbf' else fp.bcbf_rows(x, P, Q, kw['Q_v'])
+                    assert np.allclose(A1, A2, rtol=1e-9, atol=1e-10) and np.allclose(b1, b2, rtol=1e-9, atol=1e-10), meth
+            assert n > 100, (meth, n)
+
+
+# ── BCBF (12-31) ──────────────────────────────────────────────────────
+def test_bcbf_row_is_db_dt():
+    """(a -/+ s_v e_v)^T u - b - k b_j = d/dt b_j along the EKF prediction, b_j = h_j(xhat) - z sqrt(g^T P g)."""
+    rng = np.random.default_rng(41)
+    ob = Obstacle(0.2, -0.1, 0.47)
+    Q, Q_v = np.diag([2e-4, 2e-4, 5e-4]), np.diag([4e-3, 4e-3, 1e-2])
+    f = SafetyFilter([ob], 'bcbf', 0.2, 0.33, 3.0, ETA3, 0.0, 1.5, 0.38)
+
+    def value(x, P):
+        dp = x[:2] - (ob.cx, ob.cy)
+        g = np.array([2 * dp[0], 2 * dp[1], 0.0])
+        return float(dp @ dp - ob.rho ** 2 - math.sqrt(ETA3) * math.sqrt(g @ P @ g))
+
+    for _ in range(200):
+        x = np.array([rng.uniform(0.8, 2), rng.uniform(-1.5, 1.5), rng.uniform(-3, 3)])
+        P = rand_spd(rng)
+        u = np.array([rng.uniform(-0.5, 1.5), rng.uniform(-1, 1)])
+        sgn = 1.0 if u[0] >= 0 else -1.0
+        A, b, infos = f.bcbf_rows(x, P, Q, Q_v)
+        assert abs(infos[0].B - value(x, P)) < 1e-12
+        assert infos[0].B <= robust_value(x, P, ob) + 1e-12               # h convex: never above TRCBF's B
+        pred = (A[0][0] - sgn * infos[0].s_v) * u[0] + A[0][1] * u[1] - b[0] - 3.0 * infos[0].B
+        h, Qu = 1e-6, Q + abs(u[0]) * Q_v
+        fd = (value(x + h * x_dot(x, u, 0.2), P + h * p_dot(x, P, u, Qu, 0.2))
+              - value(x - h * x_dot(x, u, 0.2), P - h * p_dot(x, P, u, Qu, 0.2))) / (2 * h)
+        assert abs(fd - pred) <= 1e-6 * (1 + abs(fd)), (fd, pred)
 
 
 if __name__ == '__main__':

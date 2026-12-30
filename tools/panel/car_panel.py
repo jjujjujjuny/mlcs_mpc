@@ -527,11 +527,12 @@ class Panel(QtWidgets.QWidget):
         box = QtWidgets.QGroupBox('TRCBF / pure pursuit (젯슨, trcbf.yaml 의 웨이포인트)')
         g = QtWidgets.QGridLayout(box)
         self.tc_method = nofocus(QtWidgets.QComboBox())
-        self.tc_method.addItems(['trcbf', 'mrcbf', 'cccbf', 'cccbf_eta', 'ball', 'nominal', 'none'])
+        self.tc_method.addItems(['trcbf', 'mrcbf', 'cccbf', 'cccbf_eta', 'bcbf', 'ball', 'nominal', 'none'])
         self.tc_method.setToolTip('trcbf = 논문 방법 (TRS)\nmrcbf = MR-CBF (SOCP)\ncccbf = CC-CBF (chance constraint, SOCP, 여유 z = 1.64)\n'
                                   'cccbf_eta = CC-CBF, 여유 z = √η = 2.80 (TRCBF 타원과 같은 크기, 12-03 추가)\n'
                                   'ball = TRCBF-ball\nnominal = x̂ 에서 CBF\nnone = 장애물 무시, PP 만\n'
-                                  '★ mrcbf·cccbf·cccbf_eta 는 젯슨에 cvxpy + clarabel 이 있어야 한다')
+                                  'bcbf = BCBF (선형화한 h 의 하한, 여유 z = √η, 12-31 추가)\n'
+                                  '★ 12-31 부터 none 을 뺀 모든 방법이 젯슨의 clarabel 을 쓴다')
         self.tc_v = QtWidgets.QDoubleSpinBox()
         self.tc_v.setRange(0.2, 1.5)
         self.tc_v.setSingleStep(0.25)
@@ -627,15 +628,15 @@ class Panel(QtWidgets.QWidget):
                                       '정지는 START → "정지 (Ctrl+C)". 로그 ~/mlcs_data/trcbf/')
         # 12-18: HAN 연구원님 최종 세션 지시 (src/trcbf_ros README) — 실험 번호를 고르면 모든 칸을 그 명령대로 채운다
         self.tc_exp = nofocus(QtWidgets.QComboBox())
-        self.tc_exp.addItem('12-18 실험 — 고르지 않음', 0)
+        self.tc_exp.addItem('12-31 실험 — 고르지 않음', 0)
         for n in range(1, len(self.EXP_1218) + 1):
             self.tc_exp.addItem(self._exp_label(n), n)
-        self.tc_exp.setToolTip('src/trcbf_ros README 2026-12-18 절의 번호 1~40.\n'
+        self.tc_exp.setToolTip('src/trcbf_ros README 2026-12-31 절의 번호.\n'
                                '고르면 method·장애물·noise·v_ref·lookahead·k_alpha·margin·seed·tag 를 그 명령대로 채운다.\n'
                                '주행 시작 때 칸이 그 번호와 다르면 경고한다. run 마다 launch 를 새로 띄운다 (제어판은 늘 새로 띄움)')
         self.tc_slow = QtWidgets.QCheckBox('aniso 1.0 m/s 대체')
-        self.tc_slow.setToolTip('README: aniso 1~3 번 중 하나라도 멈추거나 infeasible 이면 1~12 번을 모두\n'
-                                'v_ref 1.0 · lookahead 0.83 · k_alpha 3 으로 처음부터. 켜면 1~12 번이 그 값으로 채워진다')
+        self.tc_slow.setToolTip('쓰지 않는다 (12-22 에 1.5 m/s aniso 가 끝까지 돌았다). 켜면 aniso 번호가\n'
+                                'v_ref 1.0 · lookahead 0.83 · k_alpha 3 으로 채워진다')
         self.tc_seed = QtWidgets.QSpinBox()
         self.tc_seed.setRange(0, 99)
         self.tc_seed.setToolTip('seed:= — noise seed. 비교하는 쪽들이 같은 noise 를 받게 맞춘 값이라 실험 번호대로 둔다')
@@ -686,7 +687,7 @@ class Panel(QtWidgets.QWidget):
             return w
         self.au_start = spin(1, X.N_EXP, 1, '시작 번호 (위에서 고른 실험 번호를 따라간다)')
         self.au_end = spin(1, X.N_EXP, X.N_EXP, '끝 번호')
-        self.au_laps = spin(1, 30, 10, 'run 마다 바퀴 수 (live csv 로 세서 다 돌면 halt)')
+        self.au_laps = spin(1, 30, X.LAPS, 'run 마다 바퀴 수 (live csv 로 세서 다 돌면 halt)')
         self.au_gap = spin(3, 300, 10, 'run 사이 간격 [s] — 노드가 출발 대기가 된 뒤 이만큼 세고 혼자 출발 (그동안 차는 정지)')
         self.au_claude = QtWidgets.QCheckBox('Claude 판정')
         self.au_claude.setChecked(True)
@@ -735,8 +736,8 @@ class Panel(QtWidgets.QWidget):
         if self.st.get('session') == '1' and self.st.get('mode') != 'ended':
             return self.warn('젯슨에 실행 중인 것이 있어요. 먼저 정지하세요.')
         n, m = self.au_start.value(), self.au_end.value()
-        if not self.ask(f'★ 차가 혼자 출발합니다 — 12-18 실험 {n}~{m} 번, run 마다 {self.au_laps.value()} 바퀴, '
-                        f'간격 {self.au_gap.value()} s' + (' · aniso 1.0 m/s 대체 (1~12 번)' if slow else '') +
+        if not self.ask(f'★ 차가 혼자 출발합니다 — 12-31 실험 {n}~{m} 번, run 마다 {self.au_laps.value()} 바퀴, '
+                        f'간격 {self.au_gap.value()} s' + (' · aniso 1.0 m/s 대체' if slow else '') +
                         (' · Claude 판정' if self.au_claude.isChecked() else ' · 규칙 판정만') +
                         (f' · 게이트 출발 (웨이포인트 {self._tc_gate()}, 계산 실패는 기록하고 다음 번호)'
                          if self._tc_gate() is not None else '') +
@@ -875,16 +876,16 @@ class Panel(QtWidgets.QWidget):
         if X.parse_auto(self.st).get('alive'):
             return self.warn('자동 진행이 돌고 있어요 — 손으로 띄우지 않습니다. 먼저 "즉시 정지" 또는 "끝".')
         m, v, l, sc = self.tc_method.currentText(), self.tc_v.value(), self.tc_l.value(), self.tc_scen.currentData()
-        if m in ('mrcbf', 'cccbf', 'cccbf_eta') and not getattr(self, 'tc_cvxpy', True):
-            return self.warn(f'{m} 는 젯슨에 cvxpy·clarabel 이 있어야 해요 (지금 없음).\n'
-                             '젯슨에서: python3 -m pip install --user cvxpy clarabel "numpy<2"')
+        if m != 'none' and not getattr(self, 'tc_clarabel', True):
+            return self.warn(f'{m} 는 젯슨에 clarabel 이 있어야 해요 (지금 없음).\n'
+                             '젯슨에서: python3 -m pip install --user clarabel "numpy<2"')
         if self.tc_margin.isChecked() and m != 'trcbf':
             return self.warn(f'margin 은 TRCBF (method trcbf) 에만 있어요 (지금 {m}). margin 을 끄거나 method 를 trcbf 로.')
         t = self.tc_tag.text().strip()
         if t and not re.fullmatch(r'[A-Za-z0-9_]{1,12}', t):
             return self.warn(f'tag 는 영문·숫자·_ 12 자까지예요: {t}')
         d = self._tc_exp_diff()
-        if d and not self.ask(f'12-18 실험 {self.tc_exp.currentData()} 번과 지금 칸이 달라요:\n' + '\n'.join(d) +
+        if d and not self.ask(f'12-31 실험 {self.tc_exp.currentData()} 번과 지금 칸이 달라요:\n' + '\n'.join(d) +
                               '\n\n그대로 시작할까요? (번호대로 하려면 "아니오" 후 번호를 다시 고르세요)'):
             return
         opts = self._tc_opts(m)
@@ -1345,8 +1346,8 @@ class Panel(QtWidgets.QWidget):
             sc = [x for x in kv.get('trcbf_scenarios', '').split(',') if x]
             if sc:
                 self._tc_fill_scen(sc)
-            if 'cvxpy' in kv:
-                self.tc_cvxpy = kv['cvxpy'] == '1'
+            if 'clarabel' in kv:
+                self.tc_clarabel = kv['clarabel'] == '1'
             self.fill_cfg(keep_edits=True)
         self.ssh.run(['lists'], done, tag='lists')
 

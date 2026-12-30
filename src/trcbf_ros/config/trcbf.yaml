@@ -56,7 +56,8 @@
     obs_lateral: -1.0           # 0 이상이면 모든 장애물의 |d| 를 이 값으로 (좌우는 유지). 0 = 경로 위, 0.5 = 경로 옆
 
     # ── 필터 ────────────────────────────────────────────────────────
-    method: 'trcbf'             # none | nominal (x̂ 에서 CBF) | trcbf | ball (TRCBF-ball) | mrcbf (MR-CBF, cvxpy 필요)
+    method: 'trcbf'             # none | nominal (x̂ 에서 CBF) | trcbf | ball (TRCBF-ball) | mrcbf | cccbf | cccbf_eta | bcbf (비교 방법). none 을 뺀 모든 방법이 Clarabel 을 바로 부른다 (12-31)
+    compiled: true              # 네 방법의 장애물 행을 numba 로 컴파일 (12-31, 계산시간을 논문 Table III 처럼 비교). numba 가 없으면 노드가 '설정 오류' 로 멈춘다 → 설치하거나 false
     w_omega: 0.1                # steering cost weight: (v − v_des)² + w_omega (ω − ω_des)². 1 이면 장애물 앞에서 서기만 한다 (시뮬)
     margin: false               # true: Corollary 2 의 c(t) (측정 사이 ellipse 를 키움). README 의 "알려진 문제" 참고
     margin_bound: 'v7'          # c_max 식 (Lemma 2): v7 = min{(√(ρη)+√(κη̄))², η+η̄} → 2.0 | v6 = (√η+√(κη̄))² → 4.0 (비교용)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """trcbf_auto — 12-18 최종 세션 TRCBF 실차 run 을 번호 순서대로 자동으로 이어 돌린다 (젯슨).
 
-  python3 tools/trcbf_auto.py <시작 번호> <끝 번호> [--laps 10] [--gap 10] [--slow] [--no-claude] [--dry]
+  python3 tools/trcbf_auto.py <시작 번호> <끝 번호> [--laps 8] [--gap 10] [--slow] [--no-claude] [--dry]
                                                    [--gate 190 [--gate-timeout 30]]
 
 보통은 제어판 '자동 진행' 또는 `tools/panel/remote.sh auto start N M [laps] [gap] [slow] [noclaude] [dry]` 가
@@ -76,7 +76,7 @@ HALT_CONFIRM = 4.0         # halt 뒤 노드가 run 을 끝냈는지 (json stop_
 GO_TIMEOUT = 45.0           # drive.sh go
 START_TIMEOUT = 15.0        # go → 새 csv
 STALL_WINDOW = 12.0         # 이 시간 동안 각도 진행이 STALL_RAD 미만이면 정체
-STALL_WINDOW_EXP2 = 30.0    # 12-19 연구원 결정: 실험 2 (25~40, margin) 는 30 s — 느리게 빠져나가는 것은 계속
+STALL_WINDOW_EXP2 = 30.0    # 12-19 연구원 결정: 실험 2 (margin) 는 30 s — 느리게 빠져나가는 것은 계속
 STALL_RAD = 0.5
 LOG_SILENT = 6.0            # csv 가 이만큼 안 자라면 이상
 END_TIMEOUT = 40.0          # Ctrl+C → mode ended
@@ -248,7 +248,7 @@ class DryCar:
             cfg.update(obs_s=[o[0] for o in sc], obs_d=[o[1] for o in sc], obs_r=[o[2] for o in sc])
         if fault == 'config':
             cfg['k_alpha'] = 1.0
-        meta.update(config=cfg, seed=e['seed'], started=stamp)
+        meta.update(config=cfg, seed=e['seed'], started=stamp, solver='clarabel (dry), rows ' + ('numba' if yaml_compiled() else 'python'))
 
         def wmeta():
             with open(path[:-4] + '.json', 'w') as f:
@@ -500,6 +500,15 @@ def yaml_vehicle():
     return out
 
 
+def yaml_compiled():
+    """trcbf.yaml 의 compiled (12-31): 네 방법의 행을 numba 로 돌리는지. 모든 run 이 같아야 한다"""
+    try:
+        with open(os.path.join(ROOT, 'src', 'trcbf_ros', 'config', 'trcbf.yaml')) as f:
+            return bool(re.search(r'^\s+compiled:\s*true\b', f.read(), re.M))
+    except OSError:
+        return False
+
+
 def config_mismatch(meta, e, csv_name, gate=None):
     """json config 실제값 vs 기대 설정. 다른 것 목록. gate = 기대 게이트 번호 (None = 게이트 출발 아님)."""
     c = meta.get('config', {})
@@ -527,6 +536,10 @@ def config_mismatch(meta, e, csv_name, gate=None):
     for k, v in yaml_vehicle().items():
         if ne(c.get(k), v):
             bad.append(f'{k} {c.get(k)} ≠ trcbf.yaml {v} (빌드가 옛 설정?)')
+    if not str(meta.get('solver', '')).startswith('clarabel'):
+        bad.append(f"solver {meta.get('solver')} ≠ clarabel (빌드가 12-31 이전 코드?)")
+    if ('rows numba' in str(meta.get('solver', ''))) != yaml_compiled():
+        bad.append(f"solver {meta.get('solver')!r} 가 trcbf.yaml 의 compiled: {yaml_compiled()} 와 다름")
     if meta.get('seed') != e['seed']:
         bad.append(f"seed {meta.get('seed')} ≠ {e['seed']} (같은 launch 에서 다시 출발?)")
     sc = read_scenario(e['scen'])
@@ -547,9 +560,10 @@ def find_claude():
     return c[-1] if c else shutil.which('claude')
 
 
-CRITERIA = """판정 기준 (src/trcbf_ros README 2026-12-18 최종 세션):
+CRITERIA = """판정 기준 (src/trcbf_ros README 2026-12-31 세션):
 - 목적: 실험 1 = TRCBF 가 MR-CBF 보다 장애물에 더 가까이 지나가면서 안전 원에 안 들어가는지, CC-CBF η 는 안전 원에 들어가는지 비교.
   실험 2 = margin 을 켜면 측정 update 순간에도 B 가 음수로 안 떨어지는지 (margin 끔과 비교).
+  네 방법 모두 같은 solver (Clarabel) 로 푼다.
 - 그러므로 안전선 침범 (clear_min < 0, B<0 행) 자체는 '문제' 가 아니다 — 비교 대상인 결과일 수 있다 (특히 cccbf_eta, margin 끔). 기록만 한다.
 - 멈춰야 하는 경우 (ok=false): 설정 불일치 (json config 실제값이 기대와 다름), 주행 이상 (실제 속도가 v_ref 에서 크게 벗어남,
   장애물 앞 정체, 바퀴 수 부족), 로그 이상 (mocap 점프가 많음, gt_age 큼, 행 수·길이가 이상, solve 시간이 50 Hz 주기 20 ms 를
@@ -791,7 +805,7 @@ class Auto:
     def stall_window(self, n):
         if self.a.stall is not None:
             return self.a.stall
-        return STALL_WINDOW_EXP2 if n >= 25 else STALL_WINDOW
+        return STALL_WINDOW_EXP2 if n > X.N_EXP1 else STALL_WINDOW
 
     def run_one(self, n):
         """→ dict(ok, reason, …). Stop 은 위로 던진다."""
@@ -909,6 +923,14 @@ class Auto:
         jpath = path[:-4] + '.json'
         self.log(f'  run 로그 {res["csv"]}')
         meta0 = self._json(jpath)
+        for _ in range(10):                      # json 이 아직 다 안 써졌으면 최대 1 s 기다린다
+            if meta0.get('config'):
+                break
+            time.sleep(0.1)
+            meta0 = self._json(jpath)
+        mm0 = config_mismatch(meta0, e, os.path.basename(path), gate)
+        if mm0:                                  # 다 돌고 나서가 아니라 출발 직후에 멈춘다 (12-31)
+            return dict(res, ok=False, rule=True, config_mismatch=mm0, reason='설정 불일치 (출발 직후 정지): ' + '; '.join(mm0))
         wp = read_waypoints(meta0.get('waypoints') or meta0.get('config', {}).get('waypoint_file', ''))
         if not wp:
             return dict(res, ok=False, reason='웨이포인트를 못 읽어 바퀴를 셀 수 없음 — 정지', rule=True)
@@ -1010,7 +1032,7 @@ class Auto:
             res.update(ok=False, reason=' / '.join(bad), rule=True)
             if n in X.ANISO_CHECK and not self.a.slow and e['noise'] == 'aniso' and (
                     'infeasible' in str(stop_reason) or '정체' in ' '.join(bad)):
-                res['reason'] += ' ★ README: aniso 1~3 번 실패 → "aniso 1.0 m/s 대체" 로 1 번부터 다시 (auto start 1 … slow)'
+                res['reason'] += ' ★ 첫 seed 의 aniso run 실패 — 계속하기 전에 사람이 확인'
             return res
         if gate_result:
             res.update(ok=True, rule=False, result='infeasible',
@@ -1162,16 +1184,16 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('start', type=int)
     p.add_argument('end', type=int)
-    p.add_argument('--laps', type=int, default=10)
+    p.add_argument('--laps', type=int, default=X.LAPS)
     p.add_argument('--gap', type=int, default=10)
-    p.add_argument('--slow', action='store_true', help='aniso 1~12 번을 1.0 m/s · L 0.83 · k_alpha 3 으로')
+    p.add_argument('--slow', action='store_true', help='aniso 번호를 1.0 m/s · L 0.83 · k_alpha 3 으로')
     p.add_argument('--no-claude', action='store_true', help='규칙 판정만')
     p.add_argument('--model', default='sonnet')
     p.add_argument('--dry', action='store_true', help='remote.sh·drive.sh 를 부르지 않고 가짜 run 으로 흐름 시험')
     p.add_argument('--dry-src', default=os.path.join(DATA_DIR, '20261219_170939_mrcbf_aniso_s1_e2_AM_arc015_mrcbf_v1.50_L0.99_ka5_aniso.csv'))
     p.add_argument('--dry-speed', type=float, default=10.0, help='dry 재생 배속')
     p.add_argument('--stall', type=float, default=None,
-                   help=f'정체 판정 시간 [s]. 없으면 1~24 번 {STALL_WINDOW:g}, 25~40 번 {STALL_WINDOW_EXP2:g}')
+                   help=f'정체 판정 시간 [s]. 없으면 실험 1 {STALL_WINDOW:g}, 실험 2 {STALL_WINDOW_EXP2:g}')
     p.add_argument('--gate', type=int, default=None, help='게이트 출발: 게이트 웨이포인트 번호 (o_track 190 권장)')
     p.add_argument('--gate-timeout', type=float, default=30.0, help='게이트 접근 시간 상한 [s] (노드 gate_timeout)')
     p.add_argument('--dry-fault', action='append',

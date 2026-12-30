@@ -11,11 +11,10 @@ affects coverage).
     python3 -m trcbf_ros.core.sim --path <waypoints.csv> [--runs 5] [--time 20] [--lag]
                                   [--config config/trcbf.yaml] [--noise iso|aniso]
 The settings are those of config/trcbf.yaml (what the car runs); every method of the filter is run
-on them (mrcbf only if cvxpy is installed).
+on them (needs clarabel).
 """
 
 import argparse
-import importlib.util
 import math
 import os
 from dataclasses import replace
@@ -112,16 +111,10 @@ def main():
                  ('trcbf c(t)+psi', replace(base, method='trcbf', margin=True, margin_bound='v7',
                                             margin_ref='compensated')),
                  ('ball', replace(base, method='ball', margin=False))]
-    socp = importlib.util.find_spec('cvxpy') is not None
-    if socp and not base.lifted:
-        runs.append(('mrcbf', replace(base, method='mrcbf', margin=False)))
-    if socp:
-        runs.append(('cccbf', replace(base, method='cccbf', margin=False)))
-        runs.append(('cccbf_eta', replace(base, method='cccbf_eta', margin=False)))
+        runs += [(m, replace(base, method=m, margin=False)) for m in ('mrcbf', 'bcbf')]
+    runs += [(m, replace(base, method=m, margin=False)) for m in ('cccbf', 'cccbf_eta')]
     if base.lifted:
-        print('(c(t), ball, mrcbf skipped: written for the pose state)')
-    if not socp:
-        print('(mrcbf, cccbf, cccbf_eta skipped: pip install cvxpy clarabel)')
+        print('(c(t), ball, mrcbf, bcbf skipped: written for the pose state)')
     for name, cfg in runs:
         s = [summarize(simulate(cfg, path, k, args.time, lag, not args.no_process_noise),
                        len(cfg.obs_s) * len(cfg.discs()))

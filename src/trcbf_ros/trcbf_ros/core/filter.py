@@ -43,12 +43,17 @@ Methods:
   'cccbf_eta' the same rows with z = sqrt(eta), the radius of TRCBF's confidence ellipsoid (2.80 at gamma 0.95, 3 dof)
              instead of z_gamma (1.64): CC-CBF with the margin of TRCBF, so that a difference between the two is not
              the size of the margin (2026-12-03).
-  The SOCP baselines share the input set (cones, steering window, speed deadband with the stop candidate) and the
-  cost with the QP methods; they are solved with cvxpy and Clarabel (core/socp.py, pip install cvxpy clarabel).
+  'bcbf'     BCBF baseline: CBF condition on the value of the linearized barrier under the belief, h_j(xhat) -
+             sqrt(eta) sqrt(g^T P g), including P_dot (core/bcbf.py, 2026-12-31). No margin. Pose state.
+  All methods share the input set (cones, steering window, speed deadband with the stop candidate), the cost and the
+  solver: Clarabel called directly, one tolerance, one acceptance test (core/conic.py, pip install clarabel). Before
+  2026-12-31 the SOCP baselines went through cvxpy and the QP methods used the exact projection of core/qp.py.
+  compiled = True builds the obstacle rows of trcbf, mrcbf, cccbf, cccbf_eta and bcbf with numba (core/compiled.py),
+  so that the solve times compare as in the timing study of the paper; the rows are the same to roundoff.
 
 Cost: (v - v_des)^2 + w_omega (omega - omega_des)^2 (steering cost weight w_omega; 1 = plain
-projection). The QP methods solve it exactly with qp.project after scaling the omega axis by
-sqrt(w_omega).
+projection). solver = 'exact' (tests only) solves the QP methods with qp.project, after scaling the omega
+axis by sqrt(w_omega).
 
 Input set U: the forward cone
     v_min <= v <= v_max,   v tan(delta_lo) / L <= omega <= v tan(delta_hi) / L   (v_min >= 0)
@@ -64,7 +69,7 @@ Speed deadband v_dead > 0 (optional): the VESC speed controller does not drive t
 |command| below its minimum ERPM (s_pid_min_erpm / speed_to_erpm_gain), so 0 < |v| < v_dead is not
 an input the car executes. U is then  {0} U {forward cone, v >= v_dead} U {reverse cone,
 v <= -v_dead}: the cones start at v_dead and the stop u = 0 is a third candidate, feasible iff every
-row holds at u = 0 (b_j <= 0, qp.FEAS_TOL); the cheapest feasible candidate is kept (ties: forward,
+row holds at u = 0 (b_j <= 0, conic.CHECK_TOL); the cheapest feasible candidate is kept (ties: forward,
 reverse, stop). The stop costs at most v_des^2 + w omega_des^2 and the reverse cone at least
 (v_des + v_dead)^2, so near an obstacle a feasible stop wins over backing up, and it can last: at rest
 xhat does not move and B changes only through P.
@@ -75,11 +80,11 @@ car at distance ell along the body axis from P against one obstacle, rho = r_j +
 M x with M = [I_2  0] (pose state, ell = 0 only) or M = [I_2  ell I_2] (lifted state
 z = (p, cos theta, sin theta), model.py), so h = ||M x - c_j||^2 - rho^2 is quadratic in the state with
 H = 2 M^T M, q = 2 M^T (M xhat - c_j), grad = 2 M^T (M x* - c_j); the rows above are unchanged. For
-ell = 0 on the pose state these are exactly the numbers of the single disc. ball and mrcbf are written
-for the pose state only.
+ell = 0 on the pose state these are exactly the numbers of the single disc. ball, mrcbf and bcbf are
+written for the pose state only.
 
 Logged per obstacle: ObstacleInfo.B is the value the filter enforced -- B(xhat, c P) for trcbf,
-the ball value for ball, h_j(xhat) for nominal, nan for none and mrcbf. robust_values() gives
+the ball value for ball, the linearized value for bcbf, h_j(xhat) for nominal, nan for none, mrcbf and cccbf. robust_values() gives
 B(xhat, P) for every method.
 """
 
@@ -89,17 +94,20 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from trcbf_ros.core import qp
+from trcbf_ros.core import conic, qp
+from trcbf_ros.core.bcbf import bcbf_row
 from trcbf_ros.core.model import N_LIFT, N_STATE, d_matrices, disc_map, g_matrix, model_fns
 from trcbf_ros.core.trs import TRSWorkspace
 
 H_OBS = np.diag([2.0, 2.0, 0.0])
 CASE_CODE = {'interior': 0, 'regular': 1, 'hard': 2, 'hard_multi': 3, 'nominal': -1, 'mrcbf': -2, 'cccbf': -3,
-             'cccbf_eta': -4}
-METHODS = ('none', 'nominal', 'trcbf', 'ball', 'mrcbf', 'cccbf', 'cccbf_eta')
+             'cccbf_eta': -4, 'bcbf': -5}
+METHODS = ('none', 'nominal', 'trcbf', 'ball', 'mrcbf', 'cccbf', 'cccbf_eta', 'bcbf')
 SOCP_METHODS = ('mrcbf', 'cccbf', 'cccbf_eta')
 ALPHA_FORMS = ('linear', 'sat', 'sqrt')
-N_INPUT_ROWS = 4
+SOLVERS = ('clarabel', 'exact')      # exact: QP methods only (tests; the car until 2026-12-22)
+N_INPUT_ROWS = conic.N_INPUT_ROWS
+ACTIVE_TOL = 1e-6                   # a row counts as active below this relative slack (log column n_active)
 CONE_FORWARD, CONE_REVERSE, CONE_NONE, CONE_STOP = 1, -1, 0, 2
 
 
@@ -129,13 +137,15 @@ class FilterResult:
     n_active: int
     solve_time: float
     cone: int = CONE_NONE        # CONE_FORWARD, CONE_REVERSE, CONE_STOP (deadband), CONE_NONE if infeasible
+    iterations: int = 0          # Clarabel iterations, the larger of the two input cones
+    solver_odd: bool = False     # a cone ended neither Solved nor PrimalInfeasible (early stop, tolerance not met)
 
 
 class SafetyFilter:
 
     def __init__(self, obstacles, method, d, L, k_alpha, eta, v_min, v_max, delta_max,
                  w_omega=1.0, reverse=False, v_rev=0.0, v_dead=0.0, alpha_form='linear', alpha_a=0.0,
-                 lifted=False, gamma=None):
+                 lifted=False, gamma=None, solver='clarabel', compiled=False):
         if method not in METHODS:
             raise ValueError(f'method must be one of {METHODS}, got {method!r}')
         if alpha_form not in ALPHA_FORMS:
@@ -154,7 +164,9 @@ class SafetyFilter:
             raise ValueError(f'v_rev must be >= 0, got {v_rev}')
         if not (math.isfinite(v_dead) and 0.0 <= v_dead < v_max):
             raise ValueError(f'need 0 <= v_dead < v_max, got {v_dead}')
-        if lifted and method in ('ball', 'mrcbf'):
+        if solver not in SOLVERS or (solver == 'exact' and method in SOCP_METHODS):
+            raise ValueError(f'solver must be one of {SOLVERS} (exact: QP methods only), got {solver!r}')
+        if lifted and method in ('ball', 'mrcbf', 'bcbf'):
             raise ValueError(f'{method} is written for the pose state, not the lifted state')
         self.obstacles = list(obstacles)
         self.lifted = bool(lifted)
@@ -175,17 +187,48 @@ class SafetyFilter:
         if method == 'cccbf':
             from trcbf_ros.core.margin import norm_ppf
             self.z = norm_ppf(float(gamma))
-        elif method == 'cccbf_eta':
+        elif method in ('cccbf_eta', 'bcbf'):
             self.z = math.sqrt(self.eta)  # TRCBF's ellipsoid radius in standard deviations
         if method == 'mrcbf' and any(float(ob.ell) != 0.0 for ob in self.obstacles):
             raise ValueError('mrcbf is written for the disc at the control point (ell = 0)')
-        self._soc = None
-        if method in SOCP_METHODS and self.obstacles:
-            from trcbf_ros.core.cccbf import soc_dim
+        self.solver = solver
+        self._iterations, self._odd = 0, False
+        self._conic = None
+        if solver == 'clarabel' and method != 'none':
+            self._conic = self._build_conic(len(self.obstacles))
+        self._kern = None
+        # the kernels cover the pose state, discs at the control point and linear alpha; solver_name() logs what ran
+        if (compiled and method not in ('none', 'nominal', 'ball') and self._conic is not None and not self.lifted
+                and alpha_form == 'linear' and all(float(ob.ell) == 0.0 for ob in self.obstacles)):
+            self._kern = self._load_kernels()
+        if self._conic is not None:          # one full solve here: imports, library loading and compiling are not timed
+            x = np.zeros(self.n)
+            x[0] = max([ob.cx + 2.0 * ob.rho for ob in self.obstacles], default=1.0)
+            x[2] = 1.0 if self.lifted else 0.2
+            self.solve(np.array([0.5, 0.0]), x, 1e-3 * np.eye(self.n), Q=1e-4 * np.eye(self.n), Q_v=1e-3 * np.eye(self.n))
+
+    def _load_kernels(self):
+        """The compiled rows (core/compiled.py)."""
+        from trcbf_ros.core import compiled
+        if not compiled.available():
+            raise ImportError('compiled: true needs numba: pip install "numba==0.60.0" "numpy<2" (or compiled: false)')
+        return compiled
+
+    def solver_name(self):
+        """For the run log, e.g. 'clarabel 0.11.1 tol 1e-09'."""
+        if self._conic is None:
+            return 'exact'
+        rows = 'python' if self._kern is None else f'numba {self._kern.nb.__version__}'
+        return f'clarabel {self._conic.version} tol {conic.TOL:g}, rows {rows}'
+
+    def _build_conic(self, n_ob):
+        if self.method not in SOCP_METHODS:
+            return conic.ConicFilter(self.w_omega, n_lin=n_ob)
+        if self.method == 'mrcbf':
             from trcbf_ros.core.mrcbf import SOC_DIM
-            from trcbf_ros.core.socp import SOCFilter
-            self._soc = SOCFilter(len(self.obstacles), SOC_DIM if method == 'mrcbf' else soc_dim(self.lifted),
-                                  self.w_omega)
+            return conic.ConicFilter(self.w_omega, n_soc=n_ob, m=SOC_DIM)
+        from trcbf_ros.core.cccbf import soc_dim
+        return conic.ConicFilter(self.w_omega, n_soc=n_ob, m=soc_dim(self.lifted))
 
     # ------------------------------------------------------------------
     def alpha(self, B):
@@ -309,6 +352,17 @@ class SafetyFilter:
                                       x_star=x_star, s_v=k * ldot_v))
         return A, b, infos
 
+    def bcbf_rows(self, xhat, P, Q, Q_v=None):
+        """BCBF rows (core/bcbf.py), Q_v through ObstacleInfo.s_v as for trcbf."""
+        G, D = self._g(xhat, self.d), self._D(xhat, self.d)
+        A, b, infos = [], [], []
+        for ob in self.obstacles:
+            value, a, rhs, s_v = bcbf_row(ob, xhat, P, self.z, G, D, Q, Q_v, self.lifted)
+            A.append(a)
+            b.append(rhs - self.alpha(value))
+            infos.append(ObstacleInfo(B=value, case=CASE_CODE['bcbf'], x_star=xhat.copy(), s_v=s_v))
+        return A, b, infos
+
     # ------------------------------------------------------------------
     def project(self, u_des, A_ob, b_ob, lo=None, hi=None, s_v=None):
         """Weighted projection of u_des onto {A_ob u >= b_ob} within U (each cone, cheaper wins).
@@ -319,6 +373,8 @@ class SafetyFilter:
         u_des = np.asarray(u_des, dtype=float)
         A_ob = np.array([list(r) for r in A_ob], dtype=float).reshape(len(b_ob), 2)
         s_v = np.zeros(len(b_ob)) if s_v is None else np.asarray(s_v, dtype=float)
+        if self._conic is not None:
+            return self._project_conic(u_des, lo, hi, A_ob, np.asarray(b_ob, dtype=float), s_v)
         s = math.sqrt(self.w_omega)
         z_des = np.array([u_des[0], s * u_des[1]])
         best = (u_des.copy(), False, np.zeros(N_INPUT_ROWS + len(b_ob), dtype=bool), CONE_NONE)
@@ -347,52 +403,118 @@ class SafetyFilter:
                 best = (np.zeros(2), True, active, CONE_STOP)
         return best
 
+    def _ob_array(self):
+        return np.array([[ob.cx, ob.cy, ob.rho] for ob in self.obstacles], dtype=float).reshape(-1, 3)
+
+    def _compiled_affine(self, xhat, P, c, c_dot, Q, Q_v, psi, psi_dot):
+        """trcbf_rows / bcbf_rows from core/compiled.py; None if the TRS needs the interpreted path."""
+        K, k = len(self.obstacles), self._kern
+        xhat, P, Q = (np.ascontiguousarray(a, dtype=float) for a in (xhat, P, Q))
+        Q_v = np.zeros((3, 3)) if Q_v is None else np.ascontiguousarray(Q_v, dtype=float)
+        A, b, B, s_v = np.empty((K, 2)), np.empty(K), np.empty(K), np.empty(K)
+        if self.method == 'bcbf':
+            k.bcbf_rows(xhat, P, Q, Q_v, self.d, self.z, self.k_alpha, self._ob_array(), A, b, B, s_v)
+            return A, b, [ObstacleInfo(B=B[j], case=CASE_CODE['bcbf'], x_star=xhat.copy(), s_v=s_v[j]) for j in range(K)]
+        psi = np.zeros(K) if psi is None else np.ascontiguousarray(psi, dtype=float)
+        psi_dot = np.zeros(K) if psi_dot is None else np.ascontiguousarray(psi_dot, dtype=float)
+        lam, case, xs = np.empty(K), np.empty(K, dtype=np.int64), np.empty((K, 3))
+        k.trcbf_rows(xhat, P, float(c), float(c_dot), Q, Q_v, self.d, self.eta, self.k_alpha, psi, psi_dot,
+                     self._ob_array(), A, b, B, lam, case, xs, s_v)
+        if np.any(case == k.CASE_FALLBACK):
+            return None
+        return A, b, [ObstacleInfo(B=B[j], lam=lam[j], case=int(case[j]), x_star=xs[j], s_v=s_v[j]) for j in range(K)]
+
+    def _compiled_soc(self, xhat, P):
+        """soc_rows from core/compiled.py."""
+        K, k, m = len(self.obstacles), self._kern, self._conic.m
+        xhat, P = np.ascontiguousarray(xhat, dtype=float), np.ascontiguousarray(P, dtype=float)
+        C, d, e, f = np.zeros((K, m, 2)), np.zeros((K, m)), np.empty((K, 2)), np.empty(K)
+        if self.method == 'mrcbf':
+            k.mr_rows(xhat, P, self.d, self.eta, self.k_alpha, self._ob_array(), C, d, e, f)
+        else:
+            k.cc_rows(xhat, P, self.d, self.z, self.k_alpha, self._ob_array(), C, d, e, f)
+        return [(C[j], d[j], e[j], float(f[j])) for j in range(K)]
+
     def soc_rows(self, xhat, P):
-        """Second-order cone rows of the SOCP baselines (core/socp.py)."""
+        """Second-order cone rows of the SOCP baselines."""
         if self.method == 'mrcbf':
             from trcbf_ros.core.mrcbf import mr_rows
             return mr_rows(self.obstacles, xhat, P, self.eta, self.k_alpha, self.d)
         from trcbf_ros.core.cccbf import cc_rows
         return cc_rows(self.obstacles, xhat, P, self.z, self.k_alpha, self.d, self.lifted)
 
-    def _solve_socp(self, u_des, xhat, P, lo, hi, t0):
-        """mrcbf / cccbf on the same input set as the QP methods: each cone (with the deadband's lower speed bound
-        from input_rows), then the stop u = 0 as a third candidate when v_dead > 0 (feasible iff every row holds at
-        u = 0); the cheapest feasible candidate is kept (ties: forward, reverse, stop)."""
-        from trcbf_ros.core.socp import CHECK_TOL, soc_slack, stop_feasible
-        rows = self.soc_rows(xhat, P)
-        cones = [self.input_rows(lo, hi, fwd) for fwd in self.cones]
-        u, feasible, k = self._soc.solve(u_des, rows, cones)
-        cone = (CONE_FORWARD if self.cones[k] else CONE_REVERSE) if feasible else CONE_NONE
-        if self.v_dead > 0.0 and stop_feasible(rows):
-            u_des = np.asarray(u_des, dtype=float)
-            stop_cost = u_des[0] ** 2 + self.w_omega * u_des[1] ** 2
-            cost = (u[0] - u_des[0]) ** 2 + self.w_omega * (u[1] - u_des[1]) ** 2 if feasible else math.inf
-            if stop_cost < cost:
-                u, feasible, cone = np.zeros(2), True, CONE_STOP
-        infos = [ObstacleInfo(case=CASE_CODE[self.method]) for _ in self.obstacles]  # no x*
-        # per row: a far obstacle (large f) must not loosen the test for the near ones
-        row_tol = 1e3 * CHECK_TOL * np.maximum(1.0, np.abs([r[3] for r in rows]))
-        n_active = int(np.sum(np.abs(soc_slack(rows, u)) <= row_tol)) if feasible else 0
-        return FilterResult(u=u, feasible=feasible, obstacles=infos, n_active=n_active,
-                            solve_time=time.perf_counter() - t0, cone=cone)
+    def _project_conic(self, u_des, lo, hi, A_ob=None, b_ob=None, s_v=None, socs=()):
+        """The candidates of every method: each input cone, then the stop u = 0 when v_dead > 0 (feasible iff every
+        obstacle row holds at u = 0); the cheapest feasible one is kept (ties: forward, reverse, stop). Same return
+        as project()."""
+        n_ob = len(socs) if socs else len(b_ob)
+        lin = not socs and n_ob > 0
+        program = self._conic
+        if program.n_lin + program.n_soc != N_INPUT_ROWS + n_ob:   # rows replaced after construction (tests)
+            program = self._conic = self._build_conic(n_ob)
+
+        def cost_of(u):
+            return (u[0] - u_des[0]) ** 2 + self.w_omega * (u[1] - u_des[1]) ** 2
+
+        best, best_cost, best_A = (u_des.copy(), False, CONE_NONE), math.inf, None
+        self._iterations, self._odd = 0, False
+        for fwd in self.cones:
+            A_in, b_in = self.input_rows(lo, hi, fwd)
+            A, b = np.asarray(A_in, dtype=float), np.asarray(b_in, dtype=float)
+            if lin:
+                A_cone = A_ob.copy()
+                A_cone[:, 0] += -s_v if fwd else s_v
+                A, b = np.vstack([A, A_cone]), np.concatenate([b, b_ob])
+            u, ok = program.solve(u_des, A, b, socs)
+            self._iterations = max(self._iterations, program.iterations)
+            self._odd |= program.status not in ('Solved', 'PrimalInfeasible')
+            if ok and cost_of(u) < best_cost:
+                best, best_cost, best_A = (u, True, CONE_FORWARD if fwd else CONE_REVERSE), cost_of(u), A
+        zero = np.zeros(2)
+        if self.v_dead > 0.0 and cost_of(zero) < best_cost and (
+                conic.soc_ok(socs, zero) if socs else not n_ob or conic.lin_ok(A_ob, b_ob, zero)):
+            best, best_A = (zero, True, CONE_STOP), None
+        u, feasible, cone = best
+        active = np.zeros(N_INPUT_ROWS + n_ob, dtype=bool)
+        if feasible and n_ob:
+            if socs:
+                slack, scale = conic.soc_slack(socs, u), np.abs([row[3] for row in socs])
+            else:
+                slack = (A_ob if best_A is None else best_A[N_INPUT_ROWS:]) @ u - b_ob
+                scale = np.abs(b_ob)
+            active[N_INPUT_ROWS:] = np.abs(slack) <= ACTIVE_TOL * np.maximum(1.0, scale)
+        return u, feasible, active, cone
 
     def solve(self, u_des, xhat, P, c=1.0, c_dot=0.0, Q=None, lo=None, hi=None, Q_v=None, psi=None,
               psi_dot=None):
         t0 = time.perf_counter()
         Q = np.zeros((self.n, self.n)) if Q is None else Q
-        if self._soc is not None:
-            return self._solve_socp(u_des, xhat, P, lo, hi, t0)
-        if self.method == 'nominal':
+        if self.method in SOCP_METHODS and self.obstacles:
+            infos = [ObstacleInfo(case=CASE_CODE[self.method]) for _ in self.obstacles]  # no x*
+            u, feasible, active, cone = self._project_conic(np.asarray(u_des, dtype=float), lo, hi,
+                                                            socs=self.soc_rows(xhat, P) if self._kern is None
+                                                            else self._compiled_soc(xhat, P))
+            return FilterResult(u=u, feasible=feasible, obstacles=infos,
+                                n_active=int(active[N_INPUT_ROWS:].sum()),
+                                solve_time=time.perf_counter() - t0, cone=cone, iterations=self._iterations,
+                            solver_odd=self._odd)
+        rows = (self._compiled_affine(xhat, P, c, c_dot, Q, Q_v, psi, psi_dot)
+                if self._kern is not None and self.obstacles else None)
+        if rows is not None:
+            Ab, bb, infos = rows
+        elif self.method == 'nominal':
             Ab, bb, infos = self.nominal_rows(xhat)
         elif self.method == 'trcbf':
             Ab, bb, infos = self.trcbf_rows(xhat, P, c, c_dot, Q, Q_v, psi, psi_dot)
         elif self.method == 'ball':
             Ab, bb, infos = self.ball_rows(xhat, P, Q, Q_v)
+        elif self.method == 'bcbf':
+            Ab, bb, infos = self.bcbf_rows(xhat, P, Q, Q_v)
         else:                                # none, or a SOCP baseline without obstacles
             Ab, bb, infos = [], [], [ObstacleInfo() for _ in self.obstacles]
         u, feasible, active, cone = self.project(u_des, Ab, bb, lo, hi,
-                                                 [i.s_v for i in infos] if bb else None)
+                                                 [i.s_v for i in infos] if len(bb) else None)
         return FilterResult(u=u, feasible=feasible, obstacles=infos,
                             n_active=int(active[N_INPUT_ROWS:].sum()),
-                            solve_time=time.perf_counter() - t0, cone=cone)
+                            solve_time=time.perf_counter() - t0, cone=cone, iterations=self._iterations,
+                            solver_odd=self._odd)

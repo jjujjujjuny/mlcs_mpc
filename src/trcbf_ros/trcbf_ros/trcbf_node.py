@@ -206,7 +206,7 @@ class TrcbfNode(Node):
             except (OSError, ValueError) as exc:
                 self.init_error = f'경로 오류: {exc}'
         if self.init_error is None:
-            try:                    # e.g. method mrcbf without cvxpy/Clarabel
+            try:                    # e.g. Clarabel is not installed
                 self.ctrl = TrcbfController(self.cfg, path)
             except (ImportError, ValueError) as exc:
                 self.init_error = f'설정 오류: {exc}'
@@ -500,7 +500,7 @@ class TrcbfNode(Node):
                 'c_max': self.ctrl.margin.c_max, 'delta_max_actual': self.ctrl.delta_max,
                 'obstacles_xy_rho': [[ob.cx, ob.cy, ob.rho] for ob in self.ctrl.obstacles],
                 'obstacles_ell_rdisc': [[ob.ell, ob.r_disc] for ob in self.ctrl.obstacles],
-                'state_ref': self.state_ref,
+                'state_ref': self.state_ref, 'solver': self.ctrl.filter.solver_name(),
                 'git': self.git, 'started': stamp, 'started_stamp': now}
         if gate is not None:
             meta['gate'] = gate
