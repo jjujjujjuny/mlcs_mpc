@@ -32,6 +32,16 @@ trcbf_node — TRCBF 안전 필터 실차 노드 (mocap 은 정답으로만 쓴�
   /mpc/enabled false→true (./drive.sh go), 조이스틱 LB (수동→자율), /mpc/go (조이스틱 B).
   정지 조건이 걸려 있는 동안 들어온 요청은 버린다. run k 의 noise seed 는 seed + k 다.
 
+■ 게이트 출발 (12-19, gate_start: true — 기본 끔이면 위와 똑같다)
+
+  출발 요청이 바로 run 을 시작하지 않고 '접근' 단계로 들어간다: 참값 pose 에서 pure pursuit 명령만
+  (필터·EKF·noise 없음, csv/json 없음) 으로 달려 웨이포인트 gate_idx 의 게이트 (경로에 수직인 선분,
+  반폭 gate_half_width, core/gate.py) 를 앞으로 지날 때, 뒤축 속도 (mocap) ≥ gate_speed_frac·v_ref
+  이면 그 순간 보통 출발과 똑같이 run 을 시작한다 (seed, EKF 초기화 P0 = R, 필터 켬, 로그 t = 0).
+  느리면 '게이트 통과 속도 부족 … — 한 바퀴 더' 를 찍고 계속 돈다. gate_timeout 안에 못 지나면 차를
+  세우고 '■ 접근 종료: 게이트 시간 초과 …' 를 찍고 <시각>_…_gate_timeout.json 만 남긴다 (csv 없음).
+  접근 중에도 정지 조건 (halt, 수동, mocap 끊김 …) 은 그대로 차를 세운다 ('■ 접근 중단: …').
+
 ■ 끄기 — ./drive.sh halt (enabled=false, /drive 0) 를 먼저, 그다음 launch 터미널 Ctrl+C.
   Ctrl+C·SIGTERM 에서는 0.3 s 동안 speed=0 을 보낸 뒤 내린다. 하드웨어 킬스위치는 항상 손에.
   ★ ./drive.sh stop 은 이 노드를 죽이지 않는다 (install/mlcs_mpc/ 경로만 찾는다).
@@ -61,7 +71,8 @@ from visualization_msgs.msg import Marker, MarkerArray
 
 from mlcs_mpc.hmpc_core import steer_to_command
 from trcbf_ros.core.controller import Config, TrcbfController
-from trcbf_ros.core.model import STATE_REFS, state_to_rear
+from trcbf_ros.core.gate import Gate, fast_enough
+from trcbf_ros.core.model import STATE_REFS, rear_to_point, state_to_rear
 from trcbf_ros.core.pursuit import load_path
 
 LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -156,6 +167,12 @@ class TrcbfNode(Node):
         # /mpc/state 기준점 rear | front. 기본값 없음 — launch 가 mocap.yaml ref_point 를 넘긴다.
         #   launch 없이 띄우고 빠뜨리면 정지 상태로 기다린다 (앞축 data 를 뒤축으로 읽지 않게)
         self.declare_parameter('state_ref', '')
+        # 게이트 출발 (머리말). 기본 끔 = 예전처럼 출발 요청에 바로 run
+        self.declare_parameter('gate_start', False)
+        self.declare_parameter('gate_idx', 0)              # 게이트 웨이포인트 번호 (파일 순서 = 진행 방향)
+        self.declare_parameter('gate_speed_frac', 0.9)     # 게이트에서 뒤축 속도 ≥ 이것 × v_ref 여야 run 시작
+        self.declare_parameter('gate_half_width', 0.6)     # 게이트 선분 반폭 [m]
+        self.declare_parameter('gate_timeout', 30.0)       # 접근 시간 상한 [s]
         gp = lambda n: self.get_parameter(n).value  # noqa: E731
 
         vals = {}
@@ -193,6 +210,17 @@ class TrcbfNode(Node):
                 self.ctrl = TrcbfController(self.cfg, path)
             except (ImportError, ValueError) as exc:
                 self.init_error = f'설정 오류: {exc}'
+        self.gate = None
+        self.gate_speed_frac = float(gp('gate_speed_frac'))
+        self.gate_timeout = float(gp('gate_timeout'))
+        if self.init_error is None and bool(gp('gate_start')):
+            try:
+                self.gate = Gate(path, int(gp('gate_idx')), float(gp('gate_half_width')))
+                if not (0.0 < self.gate_speed_frac <= 1.0 and self.gate_timeout > 0.0):
+                    raise ValueError(f'gate_speed_frac 는 (0, 1], gate_timeout > 0: '
+                                     f'{self.gate_speed_frac}, {self.gate_timeout}')
+            except ValueError as exc:
+                self.init_error, self.ctrl, self.gate = f'설정 오류 (게이트): {exc}', None, None
         if self.init_error is not None:
             self.get_logger().error(f'✗ {self.init_error} — 정지 상태로 대기')
 
@@ -212,6 +240,7 @@ class TrcbfNode(Node):
         self.stop_key = 'init'
         self.n_infeasible = 0
         self.consec_infeasible = 0
+        self.approach = None        # 게이트 접근 중이면 dict (시작 시각, 직전 control point, 속도 부족 횟수)
         self._viz_error_logged = False
 
         # ── 통신 ─────────────────────────────────────────────────────
@@ -236,6 +265,12 @@ class TrcbfNode(Node):
             f'장애물 {len(c.obs_s)}개 (obs_lateral={c.obs_lateral}), '
             f'{c.control_rate:.0f} Hz 제어 / {c.meas_rate:.0f} Hz 측정, '
             f'/mpc/state 기준점 {self.state_ref} (wheelbase {c.wheelbase}), git {self.git}')
+        if self.gate is not None:
+            g = self.gate
+            self.get_logger().info(
+                f'게이트 출발 켬 — 웨이포인트 {g.idx} ({g.p[0]:.2f}, {g.p[1]:.2f}), 반폭 {g.half_width} m, '
+                f'속도 ≥ {self.gate_speed_frac:g}×v_ref = {self.gate_speed_frac * c.v_ref:.2f} m/s, '
+                f'시간 상한 {self.gate_timeout:g} s')
         if self.bench:
             self.get_logger().warn('★ bench=true — 속도는 항상 0, 조향만 움직인다')
 
@@ -332,6 +367,7 @@ class TrcbfNode(Node):
             self.get_logger().error(f'✗ 고장: {self.fault}\n{traceback.format_exc()}')
             if self.running:
                 self._stop_run(f'고장: {self.fault}')
+            self.approach = None
             self._publish(0.0, 0.0)
 
     def _tick_body(self):
@@ -340,13 +376,16 @@ class TrcbfNode(Node):
         if key is not None:
             if self.running:
                 self._stop_run(msg)
+            elif self.approach is not None:
+                self.approach = None
+                self.get_logger().warn(f'■ 접근 중단: {msg}')
             elif key != self.stop_key:
                 self.get_logger().warn(f'정지: {msg}')
             self.stop_key = key
             self.arm_request = False          # 정지 중에 들어온 출발 요청은 버린다
             self._publish(0.0, 0.0)
             return
-        if not self.running:
+        if not self.running and self.approach is None:
             if not self.arm_request:
                 if self.stop_key != 'arm':
                     self.get_logger().info(
@@ -354,7 +393,12 @@ class TrcbfNode(Node):
                     self.stop_key = 'arm'
                 self._publish(0.0, 0.0)
                 return
-            self._start_run(now)
+            if self.gate is None:
+                self._start_run(now)
+            else:
+                self._start_approach(now)
+        if self.approach is not None and not self._approach_tick(now):
+            return                            # 아직 게이트 전 (이번 주기 명령은 _approach_tick 이 보냈다)
 
         st = self.ctrl.step(now, self._gt_now(now), bench=self.bench)
         self.last = st
@@ -382,13 +426,75 @@ class TrcbfNode(Node):
         return (min(max(float(speed), -self.cfg.v_rev()), self.cfg.v_max),
                 min(max(float(steer), -self.cfg.max_steer), self.cfg.max_steer))
 
-    def _start_run(self, now):
+    def _run_name(self, stamp):
         c = self.cfg
-        self.ctrl.reset(now, self._gt_now(now), self.trial)
-        stamp = time.strftime('%Y%m%d_%H%M%S')
         name = f'{stamp}_{c.method}{"_ct" if c.margin and c.method == "trcbf" else ""}_{c.noise}_s{c.seed + self.trial}'
-        if self.tag:
-            name += f'_{self.tag}'
+        return name + (f'_{self.tag}' if self.tag else '')
+
+    # ── 게이트 접근 (머리말 '게이트 출발') ───────────────────────────────
+    def _start_approach(self, now):
+        self.arm_request = False
+        self.approach = {'t0': now, 'prev': None, 'slow': 0}
+        self.stop_key = 'approach'
+        self.get_logger().info(f'접근: 게이트까지 (웨이포인트 {self.gate.idx}, 필터·로그 없이 nominal 명령만)')
+
+    def _approach_tick(self, now):
+        """One approach tick. True when the gate was passed fast enough and the run has started (the
+        caller then runs the normal step in the same tick); otherwise this publishes the command."""
+        ap, g = self.approach, self.gate
+        gt = self._gt_now(now)
+        q = rear_to_point(*gt, self.cfg.d)[:2]           # control point (csv 의 gt_x, gt_y 와 같은 점)
+        lat = g.crossing(ap['prev'], q)
+        ap['prev'] = q
+        if lat is not None:
+            v, need = float(self.gt_twist[0]), self.gate_speed_frac * self.cfg.v_ref
+            if fast_enough(v, self.cfg.v_ref, self.gate_speed_frac):
+                self.approach = None
+                self._start_run(now, gate={
+                    'gate_idx': g.idx, 'gate_xy': [float(g.p[0]), float(g.p[1])],
+                    'gate_lateral': round(lat, 4), 'gate_speed': round(v, 4),
+                    'gate_heading': round(float(gt[2]), 4),
+                    'gate_heading_err': round(math.remainder(float(gt[2]) - g.heading, 2.0 * math.pi), 4),
+                    'approach_s': round(now - ap['t0'], 3), 'gate_slow_passes': ap['slow'],
+                    'gate_speed_frac': self.gate_speed_frac, 'gate_half_width': g.half_width})
+                return True
+            ap['slow'] += 1
+            self.get_logger().warn(f'게이트 통과 속도 부족 ({v:.2f} < {need:.2f}) — 한 바퀴 더')
+        if now - ap['t0'] > self.gate_timeout:
+            self._gate_timeout(now)
+            return False
+        speed, delta = self.ctrl.nominal_command(gt)
+        if self.bench:
+            speed = 0.0
+        speed, cmd = self._clamp(speed, steer_to_command(delta, self.cfg.steer_map_cmd, self.cfg.steer_map_act))
+        self._publish(speed, cmd)
+        return False
+
+    def _gate_timeout(self, now):
+        """Approach longer than gate_timeout: stop, json only (no csv), wait for a new start request."""
+        ap, self.approach = self.approach, None
+        reason = f'게이트 시간 초과 ({self.gate_timeout:g} s, 속도 부족 통과 {ap["slow"]} 번)'
+        path = os.path.join(self.log_dir, self._run_name(time.strftime('%Y%m%d_%H%M%S')) + '_gate_timeout.json')
+        try:
+            os.makedirs(self.log_dir, exist_ok=True)
+            with open(path, 'w') as f:
+                json.dump({'config': asdict(self.cfg), 'trial': self.trial, 'gate_idx': self.gate.idx,
+                           'stop_reason': reason, 'approach_s': round(now - ap['t0'], 3),
+                           'gate_slow_passes': ap['slow'], 'rows': 0, 'git': self.git},
+                          f, indent=2, ensure_ascii=False)
+        except OSError as exc:
+            path = f'(json 못 씀: {exc})'
+        self.get_logger().warn(f'■ 접근 종료: {reason} → {path}')
+        self.stop_key = 'gate_timeout'
+        self._publish(0.0, 0.0)
+
+    def _start_run(self, now, gate=None):
+        c = self.cfg
+        # 게이트 출발이면 접근 중 조향에서 이어간다 (첫 주기 서보 변화율 창의 중심). 보통 출발은 정지 상태라 0
+        self.ctrl.reset(now, self._gt_now(now), self.trial,
+                        delta_prev=self.ctrl.delta_prev if gate is not None else 0.0)
+        stamp = time.strftime('%Y%m%d_%H%M%S')
+        name = self._run_name(stamp)
         meta = {'config': asdict(c), 'trial': self.trial, 'seed': c.seed + self.trial,
                 'waypoints': self.path_file, 'bench': self.bench, 'eta_gamma': self.ctrl.eta,
                 'c_max': self.ctrl.margin.c_max, 'delta_max_actual': self.ctrl.delta_max,
@@ -396,11 +502,15 @@ class TrcbfNode(Node):
                 'obstacles_ell_rdisc': [[ob.ell, ob.r_disc] for ob in self.ctrl.obstacles],
                 'state_ref': self.state_ref,
                 'git': self.git, 'started': stamp, 'started_stamp': now}
+        if gate is not None:
+            meta['gate'] = gate
         self.log = RunLog(os.path.join(self.log_dir, name + '.csv'), meta)
         self.running, self.arm_request = True, False
         self.n_infeasible = self.consec_infeasible = 0
         self.stop_key = None
-        self.get_logger().info(f'▶ run {self.trial} 시작 (seed {c.seed + self.trial}) → {self.log.path}')
+        at = '' if gate is None else (f' — 게이트 통과 {gate["gate_speed"]:.2f} m/s, 옆 {gate["gate_lateral"]:+.2f} m, '
+                                      f'접근 {gate["approach_s"]:.1f} s')
+        self.get_logger().info(f'▶ run {self.trial} 시작 (seed {c.seed + self.trial}){at} → {self.log.path}')
         self.trial += 1
 
     def _stop_run(self, reason):
@@ -425,6 +535,7 @@ class TrcbfNode(Node):
         """On exit: close the run and send speed=0 for STOP_PUBLISH_TIME (context still valid)."""
         if self.running:
             self._stop_run('노드 종료')
+        self.approach = None
         for _ in range(int(round(STOP_PUBLISH_TIME / STOP_PUBLISH_PERIOD))):
             self._publish(0.0, 0.0)
             time.sleep(STOP_PUBLISH_PERIOD)
@@ -433,7 +544,7 @@ class TrcbfNode(Node):
     def _status(self):
         try:
             s = {'running': self.running, 'trial': self.trial, 'stop': self.stop_key,
-                 'fault': self.fault}
+                 'fault': self.fault, 'approach': self.approach is not None}
             if self.running and self.last is not None:
                 r = self.last.row
                 s.update({k: round(float(r[k]), 4) for k in ('t', 'c', 'u_v', 'nees')})
@@ -480,6 +591,12 @@ class TrcbfNode(Node):
             ring = mk(2000 + j, Marker.LINE_STRIP, (0.9, 0.2, 0.2, 0.9), 0.01)
             ring.points = circle(ob.cx, ob.cy, ob.rho)
             arr.markers += [body, ring]
+        if self.gate is not None:             # 게이트 선분 (초록)
+            g = self.gate
+            gl = mk(3, Marker.LINE_STRIP, (0.1, 0.8, 0.2, 1.0), 0.02)
+            gl.points = [Point(x=float(g.p[0] + k * g.half_width * g.n[0]),
+                               y=float(g.p[1] + k * g.half_width * g.n[1]), z=0.02) for k in (-1.0, 1.0)]
+            arr.markers.append(gl)
         if self.running and self.last is not None:
             xh, P = self.ctrl.xhat, self.ctrl.P
             c = float(self.last.row['c'])

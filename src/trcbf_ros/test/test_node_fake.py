@@ -8,6 +8,7 @@ rclpy 와 메시지 타입을 최소 대역으로 바꿔 끼우고, 노드의 �
 mocap_bridge 처럼 앞축 중심 pose 와 vy = L·r). 실제 ROS 실행(QoS, launch, 메시지 직렬화)은 이
 시험이 보지 않는다 — 젯슨에서 처음 띄울 때 확인할 것.
 """
+import csv
 import json
 import math
 import os
@@ -155,6 +156,7 @@ class Rig:
         # 무엇을 발행할지 (_feed 가 있으면 노드 설정과 따로 — 기준점을 잘못 아는 경우를 만든다)
         self.ref = params.pop('_feed', None) or params['state_ref']
         self.r = 0.0                                    # yaw rate of the last step
+        self.v_report = 1.0                             # /mpc/state 속도 = 실제 × 이것 (게이트 속도 부족 시험)
         self.logdir = tempfile.mkdtemp(prefix='trcbf_fake_')
         FakeNode.overrides = {'waypoint_file': os.path.abspath(TRACK), 'log_dir': self.logdir,
                               'control_rate': 50.0, **params}
@@ -170,7 +172,7 @@ class Rig:
     def state(self, x=None):
         x, y, yaw = self.rear if x is None else x
         q = Obj(x=0.0, y=0.0, z=math.sin(yaw / 2), w=math.cos(yaw / 2))
-        v = self.drive[-1].drive.speed if self.drive else 0.0
+        v = (self.drive[-1].drive.speed if self.drive else 0.0) * self.v_report
         vy = 0.0
         if self.ref == 'front':
             x, y, vy = x + self.L * math.cos(yaw), y + self.L * math.sin(yaw), self.L * self.r
@@ -415,6 +417,81 @@ def test_markers_and_status():
     assert len(arr.markers) == 2 * len(r.node.cfg.obs_s) + 2
     s = json.loads(r.node.pubs['/trcbf/status'].msgs[-1].data)
     assert s['running'] and 'B_min' in s
+
+
+def _lines(r, text):
+    return [s for _, s in r.node.logger.lines if text in s]
+
+
+def test_gate_approach_then_run():
+    """gate_start: the start request drives with the nominal command only (no csv), the run starts
+    at the forward gate crossing with t = 0 there and the gate fields in the json."""
+    G = 30                                              # 1108_5 웨이포인트 0.05 m 간격 → 출발점에서 약 1.3 m 앞
+    r = Rig(gate_start=True, gate_idx=G, seed=5, max_infeasible_ticks=0)
+    r.topic('/mocap/valid', True)
+    r.run(0.2)
+    r.topic('/mpc/enabled', True)
+    out = r.run(0.6)
+    assert r.node.approach is not None and not r.node.running and r.logs() == []
+    assert max(v for v, _ in out) > 0.5                  # nominal 명령으로 달린다
+    assert _lines(r, '접근: 게이트까지')
+    r.node._markers()                                   # 게이트 선분 마커 하나 더
+    assert len(r.node.pubs['/trcbf/markers'].msgs[-1].markers) == 2 * len(r.node.cfg.obs_s) + 1
+    r.run(2.5)
+    assert r.node.running and r.node.approach is None and len(r.logs()) == 1
+    meta = json.load(open(os.path.join(r.logdir, r.logs()[0][:-4] + '.json')))
+    g = meta['gate']
+    assert g['gate_idx'] == G and abs(g['gate_lateral']) < 0.1 and g['gate_speed'] >= 0.9 * r.node.cfg.v_ref
+    assert 0.5 < g['approach_s'] < 3.1 and g['gate_slow_passes'] == 0 and meta['seed'] == 5
+    with open(os.path.join(r.logdir, r.logs()[0])) as f:
+        row = next(csv.DictReader(f))
+    assert float(row['t']) == 0.0
+    along, _ = r.node.gate.coords((float(row['gt_x']), float(row['gt_y'])))
+    assert 0.0 <= along < 0.05                          # 첫 행 = 게이트 바로 뒤
+    r.topic('/mpc/enabled', False)                      # run 이 시작된 뒤는 보통과 같다
+    r.run(0.2)
+    assert not r.node.running
+    meta = json.load(open(os.path.join(r.logdir, r.logs()[0][:-4] + '.json')))
+    assert meta['stop_reason'] == '출발 대기 (/mpc/enabled=false)'
+
+
+def test_gate_slow_pass_then_timeout():
+    """Too slow at the gate: no run, '한 바퀴 더'; after gate_timeout the car stops with a json only."""
+    r = Rig(gate_start=True, gate_idx=30, gate_timeout=4.0)
+    r.v_report = 0.5                                    # mocap 속도가 v_ref 의 절반으로 보인다
+    r.topic('/mocap/valid', True)
+    r.topic('/mpc/enabled', True)
+    r.run(3.0)
+    assert r.node.approach is not None and not r.node.running
+    assert len(_lines(r, '게이트 통과 속도 부족')) == 1 and '한 바퀴 더' in _lines(r, '게이트 통과 속도 부족')[0]
+    out = r.run(1.5)
+    assert r.node.approach is None and not r.node.running and out[-1][0] == 0.0
+    assert r.logs() == []                               # csv 없음
+    assert _lines(r, '■ 접근 종료: 게이트 시간 초과')
+    js = [f for f in os.listdir(r.logdir) if f.endswith('_gate_timeout.json')]
+    assert len(js) == 1
+    meta = json.load(open(os.path.join(r.logdir, js[0])))
+    assert meta['stop_reason'].startswith('게이트 시간 초과') and meta['gate_slow_passes'] == 1
+    out = r.run(0.5)                                    # 혼자 다시 출발하지 않는다
+    assert all(v == 0.0 for v, _ in out)
+
+
+def test_gate_halt_and_mocap_loss_during_approach():
+    for stop in (('/mpc/enabled', False), ('/mocap/valid', False), ('/mpc/manual', True)):
+        r = Rig(gate_start=True, gate_idx=100)
+        r.topic('/mocap/valid', True)
+        r.topic('/mpc/enabled', True)
+        r.run(0.5)
+        assert r.node.approach is not None
+        r.topic(*stop)
+        out = r.run(0.3)
+        assert r.node.approach is None and all(v == 0.0 for v, _ in out) and r.logs() == [], stop
+        assert _lines(r, '■ 접근 중단')
+
+
+def test_gate_bad_index_waits():
+    r = Rig(gate_start=True, gate_idx=100000)
+    assert r.node.ctrl is None and '게이트' in r.node.init_error
 
 
 if __name__ == '__main__':

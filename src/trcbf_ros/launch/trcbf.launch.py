@@ -6,6 +6,7 @@ trcbf.launch.py — TRCBF 실차 실험 (mocap 정답 + 주입 noise).
                                         [margin_ref:=exp|compensated|linear|none] [meas_rate:=10]
                                         [noise:=iso|aniso] [seed:=0] [tag:=S1] [max_time:=60] [bench:=true]
                                         [v_dead:=0] [qv:=false]
+                                        [gate_start:=true gate_idx:=190 gate_speed_frac:=0.9 gate_timeout:=30]
 
   기본값 = config/trcbf.yaml 의 조합 C (k_alpha 1, 후진, 0.75 m/s, 데드밴드, Q(v)). A·B 와 끄는 법은 그 파일 머리말.
     v_dead:=0     속도 데드밴드 끄기 (false 도 0, 숫자면 그 값 [m/s])
@@ -105,6 +106,12 @@ def generate_launch_description():
         DeclareLaunchArgument('obs_lateral', default_value='',
                               description='장애물 |d| [m]: 0 경로 위 ~ 0.5 옆'),
         DeclareLaunchArgument('bench', default_value='', description='true: 속도 0, 조향만 (비우면 yaml)'),
+        # 12-19 게이트 출발 (trcbf_node.py 머리말). 비우면 trcbf.yaml (기본 끔)
+        DeclareLaunchArgument('gate_start', default_value='', description='true: 게이트를 지날 때 run 시작'),
+        DeclareLaunchArgument('gate_idx', default_value='', description='게이트 웨이포인트 번호'),
+        DeclareLaunchArgument('gate_speed_frac', default_value='', description='게이트 통과 속도 ≥ 이것 × v_ref'),
+        DeclareLaunchArgument('gate_half_width', default_value='', description='게이트 선분 반폭 [m]'),
+        DeclareLaunchArgument('gate_timeout', default_value='', description='접근 시간 상한 [s]'),
         DeclareLaunchArgument('joystick', default_value='true',
                               description='mlcs_mpc joystick.launch.py (START 비상정지, LB 수동/자율)'),
         DeclareLaunchArgument('mocap', default_value='true', description='mocap_bridge 를 여기서 띄운다'),
@@ -157,7 +164,9 @@ def generate_launch_description():
         for name, conv in (('method', str), ('noise', str), ('waypoints', str), ('tag', str),
                            ('seed', int), ('k_alpha', float), ('v_ref', float), ('lookahead', float), ('max_time', float),
                            ('obs_lateral', float), ('w_omega', float), ('gamma', float),
-                           ('v_dead', _v_dead), ('margin_ref', str), ('margin_bound', str), ('meas_rate', float)):
+                           ('v_dead', _v_dead), ('margin_ref', str), ('margin_bound', str), ('meas_rate', float),
+                           ('gate_idx', int), ('gate_speed_frac', float), ('gate_half_width', float),
+                           ('gate_timeout', float)):
             if arg(name):
                 over['waypoint_file' if name == 'waypoints' else name] = conv(arg(name))
         # 모든 방법이 같은 설정 (데드밴드 포함) 으로 돈다 (12-02부터 mrcbf, cccbf 도 데드밴드와 정지 후보를 쓴다)
@@ -165,6 +174,8 @@ def generate_launch_description():
             over['margin'] = truthy(arg('margin'))
         if arg('reverse'):
             over['reverse'] = truthy(arg('reverse'))
+        if arg('gate_start'):
+            over['gate_start'] = truthy(arg('gate_start'))
         # 시나리오: 옛 형식 (ROS 파라미터 덮어쓰기, scenario_side1.yaml) 은 그대로 넘기고, 새 형식 (경로 + 장애물,
         # trcbf_ros/core/scenario.py) 은 경로 파일과 obs_s/obs_d/obs_r 로 바꿔 넘긴다. 만든 경로는 csv 로 써서 track_viz 에도
         scen = scen_files(arg('scenario'))

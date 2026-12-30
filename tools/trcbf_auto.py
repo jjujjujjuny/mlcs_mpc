@@ -2,6 +2,7 @@
 """trcbf_auto — 12-18 최종 세션 TRCBF 실차 run 을 번호 순서대로 자동으로 이어 돌린다 (젯슨).
 
   python3 tools/trcbf_auto.py <시작 번호> <끝 번호> [--laps 10] [--gap 10] [--slow] [--no-claude] [--dry]
+                                                   [--gate 190 [--gate-timeout 30]]
 
 보통은 제어판 '자동 진행' 또는 `tools/panel/remote.sh auto start N M [laps] [gap] [slow] [noclaude] [dry]` 가
 tmux 세션 'auto' 에 띄운다 ('race' 와 별개). 표는 tools/panel/exp_1218.py (제어판과 같은 것).
@@ -23,6 +24,14 @@ tmux 세션 'auto' 에 띄운다 ('race' 와 별개). 표는 tools/panel/exp_121
   · 이 프로그램이 예외·SIGTERM·SIGHUP·SIGINT 로 끝나도 finally 에서 halt + Ctrl+C. SIGKILL 이면
     remote.sh 의 tmux 명령이 종료 코드 ≠ 0 을 보고 halt + Ctrl+C 한다.
   · --dry: remote.sh·drive.sh 를 절대 부르지 않는다 (DryCar — 부를 명령을 출력만, 실제 csv 를 흘려 가짜 run).
+
+■ 게이트 출발 (--gate N, 12-19 — trcbf_node.py 머리말)
+  launch 에 gate_start:=true gate_idx:=N gate_timeout:=T 를 붙인다. go 뒤 노드는 nominal 명령만으로 게이트까지
+  달리고 ('접근: 게이트까지'), 게이트를 충분한 속도로 지날 때 run csv 가 생긴다 → csv 를 T + 15 s 까지 기다린다.
+  바퀴는 csv 시작 (게이트) 부터 센다. 'QP infeasible …' 로 끝난 run 은 결과로 기록하고 (ok, '결과: 계산 실패
+  x.xx 바퀴') 사람 대기 없이 다음 번호로 간다 (Claude 판정이 이상이라 하면 멈춤). 사람 대기: 접근 중 '■ 접근 종료'
+  (게이트 시간 초과 — 노드가 화면 로그에 찍고 *_gate_timeout.json 만 남긴다), '■ 접근 중단' (mocap·수동·halt),
+  조이스틱 개입, '게이트 통과 속도 부족' 3 번, 그 밖에 보통 모드와 같은 것 (설정 불일치, 정체, mocap …).
 """
 import argparse
 import csv
@@ -67,12 +76,17 @@ HALT_CONFIRM = 4.0         # halt 뒤 노드가 run 을 끝냈는지 (json stop_
 GO_TIMEOUT = 45.0           # drive.sh go
 START_TIMEOUT = 15.0        # go → 새 csv
 STALL_WINDOW = 12.0         # 이 시간 동안 각도 진행이 STALL_RAD 미만이면 정체
+STALL_WINDOW_EXP2 = 30.0    # 12-19 연구원 결정: 실험 2 (25~40, margin) 는 30 s — 느리게 빠져나가는 것은 계속
 STALL_RAD = 0.5
 LOG_SILENT = 6.0            # csv 가 이만큼 안 자라면 이상
 END_TIMEOUT = 40.0          # Ctrl+C → mode ended
 CLAUDE_TIMEOUT = 90.0
 ANSI = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]')
-NODE_STATE = re.compile(r'\[trcbf_node\]: (정지: .*|대기: .*|▶ run .*|■ run .*)$')
+NODE_STATE = re.compile(r'\[trcbf_node\]: (정지: .*|대기: .*|접근: .*|▶ run .*|■ run .*|■ 접근 .*)$')
+GATE_EVENT = re.compile(r'\[trcbf_node\]: (게이트 통과 속도 부족 .*|■ 접근 종료: .*|■ 접근 중단: .*)$')
+GATE_SLOW_MAX = 3           # 게이트 통과 속도 부족이 이만큼이면 사람 대기
+GATE_CSV_MARGIN = 15.0      # 게이트 모드: go → csv 를 gate_timeout + 이만큼 기다린다 [s]
+INFEASIBLE_PREFIX = 'QP infeasible'
 JOY_EVENT = re.compile(r'\[joystick_teleop\]: (.*(비상 정지|\[수동\]).*)$')
 
 
@@ -90,8 +104,9 @@ class RealCar:
     """remote.sh·drive.sh 를 부른다. ★ --dry 에서는 만들지 않는다."""
     dry = False
 
-    def __init__(self, log):
+    def __init__(self, log, gate=None, gate_timeout=None):
         self.log = log
+        self.gate, self.gate_timeout = gate, gate_timeout
 
     def _run(self, args, timeout):
         self.log(f'  $ {" ".join(args)}')
@@ -115,7 +130,7 @@ class RealCar:
             return 'term'
 
     def start(self, n, slow):
-        rc, out = self._run(['bash', REMOTE] + X.start_args(n, slow), 30)
+        rc, out = self._run(['bash', REMOTE] + X.start_args(n, slow, self.gate, self.gate_timeout), 30)
         return rc == 0 and '✓ 시작' in out, out
 
     def screen_log(self):
@@ -141,12 +156,15 @@ class RealCar:
 class DryCar:
     """가짜 차 — 실제 run csv 를 시간에 맞춰 (speed 배) 새 csv 로 흘려 보낸다. 외부 명령은 출력만.
 
-    fault: {번호: 'manual' (3 바퀴쯤 수동 전환) | 'config' (json 설정 틀림) | 'notready' | 'stall'}
+    fault: {번호: 'manual' (3 바퀴쯤 수동 전환) | 'config' (json 설정 틀림) | 'notready' | 'stall'
+            | 'infeasible' (t 15 s 에 QP infeasible 로 끝) | 'gateslow' (게이트 속도 부족 3 번) | 'gatetimeout'}
+    gate: 게이트 모드면 go 뒤 '접근: 게이트까지' → 1 s 뒤 run (csv) 을 흉내 낸다.
     """
     dry = True
 
-    def __init__(self, log, src, data_dir, speed=10.0, faults=None):
+    def __init__(self, log, src, data_dir, speed=10.0, faults=None, gate=None, gate_timeout=None):
         self.log, self.src, self.dir, self.speed = log, src, data_dir, speed
+        self.gate, self.gate_timeout = gate, gate_timeout
         self.faults = faults or {}
         self._mode = ''
         self.screen = os.path.join(self.dir, 'panel_dry.log')
@@ -168,7 +186,7 @@ class DryCar:
         return self._mode
 
     def start(self, n, slow):
-        self._say(['bash', REMOTE] + X.start_args(n, slow))
+        self._say(['bash', REMOTE] + X.start_args(n, slow, self.gate, self.gate_timeout))
         self.n, self.slow = n, slow
         self.halt_ev.clear()
         self._mode = 'trcbf'
@@ -187,9 +205,27 @@ class DryCar:
 
     def go(self):
         self._say(['bash', DRIVE, 'go'])
-        self.th = threading.Thread(target=self._stream, daemon=True)
+        self.th = threading.Thread(target=self._stream if self.gate is None else self._approach, daemon=True)
         self.th.start()
         return True, '출발 신호 발행 (dry)'
+
+    def _approach(self):
+        """게이트 접근 흉내: 화면 로그 줄만 쓰고, 정상이면 1 s 뒤 run 을 흘린다."""
+        fault = self.faults.get(self.n)
+        self._screen(f'접근: 게이트까지 (웨이포인트 {self.gate}, 필터·로그 없이 nominal 명령만)')
+        if fault == 'gateslow':
+            for _ in range(GATE_SLOW_MAX):
+                if self.halt_ev.wait(0.5):
+                    return
+                self._screen('게이트 통과 속도 부족 (1.20 < 1.35) — 한 바퀴 더')
+            return
+        if self.halt_ev.wait(1.0):
+            self._screen('■ 접근 중단: 출발 대기 (/mpc/enabled=false)')
+            return
+        if fault == 'gatetimeout':
+            self._screen(f'■ 접근 종료: 게이트 시간 초과 ({self.gate_timeout:g} s, 속도 부족 통과 0 번) → (dry)')
+            return
+        self._stream()
 
     def _stream(self):
         e = X.exp_spec(self.n, self.slow)
@@ -199,8 +235,11 @@ class DryCar:
                 f"_s{e['seed']}_{X.run_tag(self.n, self.slow)}")
         path = os.path.join(self.dir, name + '.csv')
         meta = dict(self.src_meta)
-        for k in ('ended', 'stop_reason', 'rows', 'infeasible'):
+        for k in ('ended', 'stop_reason', 'rows', 'infeasible', 'gate'):
             meta.pop(k, None)
+        if self.gate is not None:
+            meta['gate'] = {'gate_idx': self.gate, 'gate_lateral': 0.02, 'gate_speed': 1.52, 'approach_s': 1.0,
+                            'gate_slow_passes': 0}
         cfg = dict(meta['config'])
         cfg.update(method=e['method'], noise=e['noise'], seed=e['seed'], v_ref=e['v'], lookahead=e['l'],
                    k_alpha=e['ka'], margin=e['margin'])
@@ -237,6 +276,9 @@ class DryCar:
                     break
                 if fault == 'manual' and t > 25:
                     reason = '수동 조종 중'
+                    break
+                if fault == 'infeasible' and t > 15:
+                    reason = 'QP infeasible 25 주기 연속'
                     break
                 fo.write(','.join(row) + '\n')
                 n += 1
@@ -413,7 +455,7 @@ def analyze(csv_path, meta, center):
     sv = [fnum(x.get('solve_ms')) for x in rows]
     r['solve_ms_p50'], r['solve_ms_p95'] = round(pct(sv, 50), 2), round(pct(sv, 95), 2)
     r['solve_ms_max'] = round(max((v for v in sv if math.isfinite(v)), default=float('nan')), 2)
-    # 실제 속도 — 0.2 s 간격 차분 (뒤축)
+    # 실제 속도 — 0.2 s 간격 차분 (csv 의 gt_x, gt_y = control point)
     sp, j = [], 0
     for i in range(len(rows)):
         while t[i] - t[j] > 0.2:
@@ -428,14 +470,16 @@ def analyze(csv_path, meta, center):
     r['gt_jump_max'] = round(max((dj for dj in jumps if math.isfinite(dj)), default=0.0), 3)
     ga = [fnum(x.get('gt_age')) for x in rows]
     r['gt_age_max'] = round(max((v for v in ga if math.isfinite(v)), default=float('nan')), 3)
-    # 장애물까지: control point (뒤축 + d 앞) 와 뒤축, 안전선 rho (= 장애물 반지름 + r_car)
+    # 장애물까지, 안전선 rho (= 장애물 반지름 + r_car). csv 의 gt_x, gt_y 는 이미 control point
+    # (controller.py: x_true = rear_to_point(gt_rear, d)) 이고 뒤축은 그보다 d 뒤다.
+    # 12-19 까지는 gt 를 뒤축으로 보고 d 를 한 번 더 더해, clear_min_cp 가 control point 보다 d 앞 점의 값이었다.
     d = float(cfg.get('d', 0.2))
     obs = meta.get('obstacles_xy_rho') or []
     cl, clr = [], []
     for (ox, oy, rho) in obs:
-        cl.append(min(math.hypot(x + d * math.cos(a) - ox, y + d * math.sin(a) - oy) - rho
-                      for x, y, a in zip(xs, ys, th) if math.isfinite(x)))
-        clr.append(min(math.hypot(x - ox, y - oy) - rho for x, y in zip(xs, ys) if math.isfinite(x)))
+        cl.append(min(math.hypot(x - ox, y - oy) - rho for x, y in zip(xs, ys) if math.isfinite(x)))
+        clr.append(min(math.hypot(x - d * math.cos(a) - ox, y - d * math.sin(a) - oy) - rho
+                       for x, y, a in zip(xs, ys, th) if math.isfinite(x) and math.isfinite(a)))
     if obs:
         r['rho'] = [round(o[2], 3) for o in obs]
         r['clear_min_cp'] = round(min(cl), 3)       # < 0 이면 control point 가 안전선 안
@@ -443,10 +487,26 @@ def analyze(csv_path, meta, center):
     return r
 
 
-def config_mismatch(meta, e, csv_name):
-    """json config 실제값 vs 기대 설정. 다른 것 목록."""
+def yaml_vehicle():
+    """trcbf_ros/config/trcbf.yaml 의 d, r_car (12-22: 0.175, 0.30). 빌드가 옛 설정을 쓰는지 대조용"""
+    out = {}
+    try:
+        for line in open(os.path.join(ROOT, 'src', 'trcbf_ros', 'config', 'trcbf.yaml')):
+            m = re.match(r'\s+(d|r_car):\s*([0-9.]+)', line)
+            if m:
+                out[m.group(1)] = float(m.group(2))
+    except OSError:
+        pass
+    return out
+
+
+def config_mismatch(meta, e, csv_name, gate=None):
+    """json config 실제값 vs 기대 설정. 다른 것 목록. gate = 기대 게이트 번호 (None = 게이트 출발 아님)."""
     c = meta.get('config', {})
     bad = []
+    got_gate = (meta.get('gate') or {}).get('gate_idx')
+    if got_gate != gate:
+        bad.append(f'게이트 {got_gate} ≠ {gate}')
 
     def ne(a, b):
         try:
@@ -464,6 +524,9 @@ def config_mismatch(meta, e, csv_name):
                 bad.append(f'{k} {c.get(k)} ≠ {v}')
         elif ne(c.get(k), v):
             bad.append(f'{k} {c.get(k)} ≠ {v}')
+    for k, v in yaml_vehicle().items():
+        if ne(c.get(k), v):
+            bad.append(f'{k} {c.get(k)} ≠ trcbf.yaml {v} (빌드가 옛 설정?)')
     if meta.get('seed') != e['seed']:
         bad.append(f"seed {meta.get('seed')} ≠ {e['seed']} (같은 launch 에서 다시 출발?)")
     sc = read_scenario(e['scen'])
@@ -494,7 +557,13 @@ CRITERIA = """판정 기준 (src/trcbf_ros README 2026-12-18 최종 세션):
 - 판단이 애매하면 ok=true 로 두고 reason 에 주의점을 적는다. 확실한 이상만 ok=false."""
 
 
-def build_prompt(n, e, meta, res, prev, laps_target):
+GATE_NOTE = """게이트 출발 모드 (웨이포인트 {gate}): 노드는 출발 뒤 필터 없이 게이트까지 달리고, 게이트를 지나는 순간 run 을
+시작한다 (csv t = 0 = 게이트, json gate 필드 = 통과 옆 오차·속도·heading·접근 시간). 이 모드에서는 stop_reason 'QP infeasible …'
+로 끝난 run 이 예상 가능한 결과 (필터의 계산 실패 — 비교 대상) 이지 고장이 아니다. 그때 바퀴 수가 목표보다 적은 것도 이상이 아니다.
+그 밖의 기준 (설정 불일치, 주행·로그 이상) 은 그대로 본다. json gate: {gj}"""
+
+
+def build_prompt(n, e, meta, res, prev, laps_target, gate=None):
     c = meta.get('config', {})
     cfg = {k: c.get(k) for k in ('method', 'noise', 'seed', 'v_ref', 'lookahead', 'k_alpha', 'margin', 'gamma',
                                  'reverse', 'v_dead', 'obs_s', 'obs_d', 'obs_r', 'r_car', 'v_max', 'waypoint_file')}
@@ -516,6 +585,7 @@ run 요약 (csv 에서 계산): {json.dumps(res, ensure_ascii=False)}
 같은 장면·방법·noise 의 직전 run 들 (비교용, 없으면 []): {json.dumps(prev, ensure_ascii=False)}
 
 {CRITERIA}
+{'' if gate is None else GATE_NOTE.format(gate=gate, gj=json.dumps(meta.get('gate'), ensure_ascii=False))}
 
 답 형식 (엄격): 첫 줄에 JSON 한 줄만 — {{"ok": true 또는 false, "reason": "한국어 한두 문장"}}. 그 뒤에 아무것도 쓰지 않는다."""
 
@@ -590,7 +660,7 @@ class Auto:
         self.st = dict(running='1', dry='1' if self.dry else '0', pid=str(os.getpid()), start=str(a.start),
                        end=str(a.end), laps=str(a.laps), gap=str(a.gap), slow='1' if a.slow else '0',
                        claude='0' if a.no_claude else '1', n=str(a.start), phase='준비', detail='', wait='0',
-                       finish='0', last='', log=self.logf)
+                       finish='0', last='', log=self.logf, gate='' if a.gate is None else str(a.gate))
         self.finish = False
         self.ready_timeout = 8.0 if self.dry else READY_TIMEOUT
         self.active = False         # 차가 출발했을 수 있는 구간 (출발 ~ 정리 끝)
@@ -600,9 +670,9 @@ class Auto:
             for f in a.dry_fault or []:
                 k, v = f.split(':')
                 faults[int(k)] = v
-            self.car = DryCar(self.log, a.dry_src, self.data_dir, a.dry_speed, faults)
+            self.car = DryCar(self.log, a.dry_src, self.data_dir, a.dry_speed, faults, a.gate, a.gate_timeout)
         else:
-            self.car = RealCar(self.log)
+            self.car = RealCar(self.log, a.gate, a.gate_timeout)
         try:
             os.remove(CTL_FILE)
         except OSError:
@@ -681,6 +751,25 @@ class Auto:
                 joy.append(m.group(1).strip())
         return last, joy
 
+    @staticmethod
+    def gate_events(path, since_pos):
+        """게이트 접근 줄 (속도 부족·접근 종료·접근 중단) 과 조이스틱 개입 줄, since_pos 부터."""
+        try:
+            with open(path, errors='replace') as f:
+                f.seek(since_pos)
+                txt = f.read()
+        except OSError:
+            return [], []
+        ev, joy = [], []
+        for ln in ANSI.sub('', txt).splitlines():
+            m = GATE_EVENT.search(ln)
+            if m:
+                ev.append(m.group(1).strip())
+            m = JOY_EVENT.search(ln)
+            if m:
+                joy.append(m.group(1).strip())
+        return ev, joy
+
     # ── 정리 (어떤 경우에도 차를 세운다) ──
     def shutdown_car(self, why):
         if self.active:
@@ -699,6 +788,11 @@ class Auto:
             self.launched = False
 
     # ── run 하나 ──
+    def stall_window(self, n):
+        if self.a.stall is not None:
+            return self.a.stall
+        return STALL_WINDOW_EXP2 if n >= 25 else STALL_WINDOW
+
     def run_one(self, n):
         """→ dict(ok, reason, …). Stop 은 위로 던진다."""
         e = X.exp_spec(n, self.a.slow)
@@ -737,6 +831,13 @@ class Auto:
                                        'Motive 에서 차 강체가 잡히는지·마커 가림 확인')
             else:
                 nostate = None
+            # ★ 12-19 21:29: launch 직후 조이스틱 B 가 들어가 우리 go 전에 접근·run 이 시작됐는데, 진행기는 '출발 대기' 만
+            #   기다리다 120 s 뒤에야 멈췄다 (그동안 차는 바퀴도 안 세고 달렸다). 우리가 출발시키기 전에 노드가 달리기
+            #   시작하면 바로 세우고 사람 대기.
+            if last and (last.startswith('접근:') or last.startswith('▶ run')):
+                self.car.halt()
+                return dict(res, ok=False, rule=True,
+                            reason=f'진행기가 출발시키기 전에 노드가 출발함 (조이스틱 B·출발 버튼?) — 세움. 노드: {last[:80]}')
             if self.car.mode() == 'ended':
                 return dict(res, ok=False, reason=f'launch 가 출발 전에 끝남 (마지막 노드 상태: {last})', rule=True)
             if last == '정지: ' + READY_TEXT:
@@ -764,20 +865,46 @@ class Auto:
         self.status(phase='출발', detail='drive.sh go')
         self.active = True
         t_go = time.time()
+        try:
+            scr_pos = os.path.getsize(scr)        # 게이트 모드: go 뒤에 찍힌 화면 로그 줄만 본다
+        except OSError:
+            scr_pos = 0
         ok, out = self.car.go()
         self.log(f'  출발 ({"OK" if ok else "실패"}) ' + (out.splitlines()[-1] if out else ''))
+        gate = self.a.gate
         path = None
         t0 = time.monotonic()
-        while time.monotonic() - t0 < START_TIMEOUT:
+        csv_timeout = START_TIMEOUT if gate is None else self.a.gate_timeout + GATE_CSV_MARGIN
+        n_slow = 0
+        while time.monotonic() - t0 < csv_timeout:
             self.check_stop()
             new = [p for p in glob.glob(os.path.join(self.data_dir, f'*_{tag}.csv'))
                    if p not in known and os.path.getmtime(p) >= t_go - 1]
             if new:
                 path = sorted(new)[-1]
                 break
+            if gate is not None:
+                ev, joy = self.gate_events(scr, scr_pos)
+                slow = [x for x in ev if x.startswith('게이트 통과 속도 부족')]
+                for x in slow[n_slow:]:
+                    self.log(f'  {x}')
+                n_slow = len(slow)
+                ends = [x for x in ev if x.startswith('■ 접근')]
+                if ends:
+                    return dict(res, ok=False, rule=True, gate_slow=n_slow,
+                                reason=f'게이트 접근 중 노드가 멈춤: {ends[-1][:200]}')
+                if joy:
+                    return dict(res, ok=False, rule=True, reason=f'게이트 접근 중 조이스틱 개입: {joy[-1]}')
+                if n_slow >= GATE_SLOW_MAX:
+                    return dict(res, ok=False, rule=True, gate_slow=n_slow,
+                                reason=f'게이트 통과 속도 부족 {n_slow} 번 — 속도·게이트 위치 확인 (마지막: {slow[-1]})')
+                self.status(phase='접근', detail=f'게이트 {gate} 까지 ({time.monotonic() - t0:.0f}s, 속도 부족 {n_slow})')
             time.sleep(0.3)
         if not path:
-            return dict(res, ok=False, reason=f'출발 후 {START_TIMEOUT:.0f}s 안에 새 csv 가 안 생김 (go: {out[-150:]})', rule=True)
+            return dict(res, ok=False, reason=f'출발 후 {csv_timeout:.0f}s 안에 새 csv 가 안 생김 (go: {out[-150:]})', rule=True)
+        if gate is not None:
+            res['gate_slow'] = n_slow
+            self.log(f'  게이트 통과 → run 시작 ({time.monotonic() - t0:.1f}s, 속도 부족 {n_slow} 번)')
         res['csv'] = os.path.basename(path)
         jpath = path[:-4] + '.json'
         self.log(f'  run 로그 {res["csv"]}')
@@ -803,9 +930,10 @@ class Auto:
             if lc.laps >= self.a.laps:
                 why = 'laps'
                 break
-            pr = lc.progress_since(STALL_WINDOW)
+            sw = self.stall_window(n)
+            pr = lc.progress_since(sw)
             if pr is not None and pr < STALL_RAD:
-                why = f'정체 — {STALL_WINDOW:.0f}s 동안 거의 안 나감 (장애물 앞에서 멈춤?)'
+                why = f'정체 — {sw:.0f}s 동안 거의 안 나감 (장애물 앞에서 멈춤?)'
                 break
             if time.monotonic() - last_grow > LOG_SILENT:
                 why = f'csv 가 {LOG_SILENT:.0f}s 동안 안 자람 (노드 멈춤?)'
@@ -848,11 +976,15 @@ class Auto:
             s = {'error': f'{type(exc).__name__}: {exc}'}
         res['summary'] = s
         res['json_infeasible'] = meta.get('infeasible')
+        if gate is not None:
+            res['gate'] = meta.get('gate')
+        # ★ 12-19 게이트 모드: 노드가 'QP infeasible …' 로 끝낸 run 은 결과 (계산 실패) — 사람 대기 없이 기록
+        gate_result = gate is not None and not halted_by_us and str(early).startswith(INFEASIBLE_PREFIX)
         # 규칙 판정 (1차 관문)
         bad = []
-        if not halted_by_us:
+        if not halted_by_us and not gate_result:
             bad.append(f'우리가 세우기 전에 run 이 끝남: {early}')
-        elif why != 'laps':
+        elif halted_by_us and why != 'laps':
             bad.append(why)
         if s.get('laps', 0) < self.a.laps and why == 'laps':
             bad.append(f"csv 바퀴 {s.get('laps')} < {self.a.laps}")
@@ -870,7 +1002,7 @@ class Auto:
             stop_reason = OUR_STOPS[0]
         if stop_reason not in OUR_STOPS and halted_by_us:
             bad.append(f'stop_reason 이 우리가 세운 것이 아님: {stop_reason}')
-        mm = config_mismatch(meta, e, os.path.basename(path))
+        mm = config_mismatch(meta, e, os.path.basename(path), gate)
         if mm:
             bad.append('설정 불일치: ' + '; '.join(mm))
         res['config_mismatch'] = mm
@@ -879,6 +1011,10 @@ class Auto:
             if n in X.ANISO_CHECK and not self.a.slow and e['noise'] == 'aniso' and (
                     'infeasible' in str(stop_reason) or '정체' in ' '.join(bad)):
                 res['reason'] += ' ★ README: aniso 1~3 번 실패 → "aniso 1.0 m/s 대체" 로 1 번부터 다시 (auto start 1 … slow)'
+            return res
+        if gate_result:
+            res.update(ok=True, rule=False, result='infeasible',
+                       reason=f"결과: 계산 실패 {s.get('laps', lc.laps):.2f} 바퀴 ({early})")
             return res
         res.update(ok=True, reason='규칙 통과', rule=False)
         return res
@@ -915,7 +1051,7 @@ class Auto:
         e = X.exp_spec(n, self.a.slow)
         csvp = os.path.join(self.data_dir, res['csv'])
         meta = self._json(csvp[:-4] + '.json')
-        prompt = build_prompt(n, e, meta, res.get('summary', {}), self.prev_runs(e, n), self.a.laps)
+        prompt = build_prompt(n, e, meta, res.get('summary', {}), self.prev_runs(e, n), self.a.laps, self.a.gate)
         self.status(phase='분석 중', detail='Claude 판정')
         self.log('  Claude 판정 요청…')
         t0 = time.monotonic()
@@ -973,6 +1109,8 @@ class Auto:
         a = self.a
         self.log(f'═══ 자동 진행 시작 {a.start}~{a.end}, {a.laps} 바퀴, 간격 {a.gap}s'
                  f'{", aniso 1.0 m/s 대체" if a.slow else ""}{", Claude 판정 끔" if a.no_claude else ""}'
+                 f'{", 게이트 출발 웨이포인트 " + str(a.gate) + " (상한 " + format(a.gate_timeout, "g") + " s)" if a.gate is not None else ""}'
+                 f', 정체 기준 {self.stall_window(a.start):g}~{self.stall_window(a.end):g} s'
                  f'{", ★ DRY (명령 안 부름)" if self.dry else ""}  pid {os.getpid()}  git {git_head()}')
         n, why_end = a.start, '끝 번호까지 완료'
         try:
@@ -981,6 +1119,8 @@ class Auto:
                 self.shutdown_car('run 끝')       # 실패로 일찍 돌아왔어도 launch 를 내린다 (차 정지 상태로 대기)
                 if res['ok'] and not a.no_claude:
                     ok, reason = self.review(n, res)
+                    if res.get('result') == 'infeasible':     # 게이트 모드 계산 실패 결과는 그 표시를 남긴다
+                        reason = f"{res['reason']} / {reason}"
                     res.update(ok=ok, reason=reason, claude=True)
                 self.record(res)
                 if not res['ok']:
@@ -1030,12 +1170,19 @@ def main(argv=None):
     p.add_argument('--dry', action='store_true', help='remote.sh·drive.sh 를 부르지 않고 가짜 run 으로 흐름 시험')
     p.add_argument('--dry-src', default=os.path.join(DATA_DIR, '20261219_170939_mrcbf_aniso_s1_e2_AM_arc015_mrcbf_v1.50_L0.99_ka5_aniso.csv'))
     p.add_argument('--dry-speed', type=float, default=10.0, help='dry 재생 배속')
-    p.add_argument('--dry-fault', action='append', help='번호:manual|config|notready|stall')
+    p.add_argument('--stall', type=float, default=None,
+                   help=f'정체 판정 시간 [s]. 없으면 1~24 번 {STALL_WINDOW:g}, 25~40 번 {STALL_WINDOW_EXP2:g}')
+    p.add_argument('--gate', type=int, default=None, help='게이트 출발: 게이트 웨이포인트 번호 (o_track 190 권장)')
+    p.add_argument('--gate-timeout', type=float, default=30.0, help='게이트 접근 시간 상한 [s] (노드 gate_timeout)')
+    p.add_argument('--dry-fault', action='append',
+                   help='번호:manual|config|notready|stall|infeasible|gateslow|gatetimeout')
     p.add_argument('--claude-fake', default='ok', choices=['ok', 'bad', 'garbage', 'real'],
                    help='dry 에서 Claude 대신 쓸 답 (real = 실제 호출)')
     a = p.parse_args(argv)
     try:
-        X.auto_start_args(a.start, a.end, a.laps, a.gap)
+        X.auto_start_args(a.start, a.end, a.laps, a.gap, gate=a.gate)
+        if not 5.0 <= a.gate_timeout <= 300.0:
+            raise ValueError('게이트 시간 상한은 5~300 s')
     except ValueError as exc:
         p.error(str(exc))
     for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):

@@ -32,9 +32,10 @@
 #     autoquiet on|off    start (race·mapping·pathrec·trcbf) 때 drive.sh quiet 자동 실행 켜기/끄기
 #                         (~/.mlcs_auto_quiet 파일. 인자 없으면 지금 값. 기본 끔 — 12-03)
 #     quiet               지금 바로 drive.sh quiet (젯슨 VS Code·크롬·RViz 닫기 — 그 안의 Claude 도 꺼진다)
-#     auto start <N> <M> [laps] [gap] [slow] [noclaude] [dry]
+#     auto start <N> <M> [laps] [gap] [slow] [noclaude] [dry] [gate=<웨이포인트 번호>]
 #                         12-18 실험 N~M 번 자동 진행 (tools/trcbf_auto.py, tmux 세션 'auto'). laps 기본 10 (1~30),
 #                         gap 기본 10 s (3~300). race 가 돌고 있으면 거부. dry = 명령을 부르지 않는 시험
+#                         gate=190 = 게이트 출발 (12-19: 게이트를 지날 때 run 시작, infeasible 끝도 결과로 기록)
 #     auto stop           즉시 정지: 진행기 SIGTERM (halt + Ctrl+C) + 여기서도 halt, 진행기 종료
 #     auto finish         지금 run 이 끝나면 멈춤
 #     auto resume same|next  사람 대기 상태에서 같은 번호 다시 / 다음 번호로 계속
@@ -239,11 +240,17 @@ start)
                     gamma:=0.95|gamma:=0.99) ;;
                     noise:=iso|noise:=aniso) ;;
                     margin:=true|margin:=false) ;;
+                    gate_start:=true|gate_start:=false) ;;      # 12-19 게이트 출발 (trcbf_node 머리말)
+                    gate_idx:=*) [[ "${a#*:=}" =~ ^[0-9]{1,4}$ ]] || { echo "✗ $a (웨이포인트 번호)"; exit 1; } ;;
+                    gate_speed_frac:=*|gate_half_width:=*|gate_timeout:=*)
+                        x="${a#*:=}"
+                        [[ "$x" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v x="$x" 'BEGIN{exit !(x > 0 && x <= 300)}' \
+                            || { echo "✗ $a (양수)"; exit 1; } ;;
                     v_dead:=*|k_alpha:=*)
                         x="${a#*:=}"
                         [[ "$x" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v x="$x" 'BEGIN{exit !(x <= 20)}' \
                             || { echo "✗ $a (숫자)"; exit 1; } ;;
-                    *) echo "✗ trcbf 인자: $a (reverse qv v_dead k_alpha gamma noise margin seed tag exp 만)"; exit 1 ;;
+                    *) echo "✗ trcbf 인자: $a (reverse qv v_dead k_alpha gamma noise margin seed tag exp gate_* 만)"; exit 1 ;;
                 esac
                 tx="$tx $a"
                 case "$a" in        # 로그 tag 에 기본 (조합 C) 과 다른 것만
@@ -329,7 +336,9 @@ auto)
                 slow) fl="$fl --slow" ;;
                 noclaude) fl="$fl --no-claude" ;;
                 dry) fl="$fl --dry"; dry=1 ;;
-                *) echo "✗ auto start 옵션: $a (slow noclaude dry 만)"; exit 1 ;;
+                gate=*) [[ "${a#gate=}" =~ ^[0-9]{1,4}$ ]] || { echo "✗ $a (gate=<웨이포인트 번호>)"; exit 1; }
+                        fl="$fl --gate ${a#gate=}" ;;
+                *) echo "✗ auto start 옵션: $a (slow noclaude dry gate=N 만)"; exit 1 ;;
             esac
         done
         if [ -n "$(auto_pids)" ]; then echo "✗ 자동 진행이 이미 돌고 있습니다 — auto stop 먼저"; exit 1; fi
