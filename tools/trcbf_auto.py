@@ -509,7 +509,7 @@ def yaml_compiled():
         return False
 
 
-MRCBF_VERSION = 'mrcbf units 12-31'  # trcbf_ros/core/mrcbf.py VERSION
+MRCBF_VERSION = 'mrcbf euclid 12-31'  # trcbf_ros/core/mrcbf.py VERSION
 
 
 def config_mismatch(meta, e, csv_name, gate=None):
@@ -544,7 +544,7 @@ def config_mismatch(meta, e, csv_name, gate=None):
     if ('rows numba' in str(meta.get('solver', ''))) != yaml_compiled():
         bad.append(f"solver {meta.get('solver')!r} 가 trcbf.yaml 의 compiled: {yaml_compiled()} 와 다름")
     if MRCBF_VERSION not in str(meta.get('solver', '')):
-        bad.append(f"solver {meta.get('solver')!r} 에 '{MRCBF_VERSION}' 가 없음 (빌드가 MR-CBF 단위를 맞추기 전 코드?)")
+        bad.append(f"solver {meta.get('solver')!r} 에 '{MRCBF_VERSION}' 가 없음 (빌드가 옛 코드? MR-CBF 식이 다르다)")
     if meta.get('seed') != e['seed']:
         bad.append(f"seed {meta.get('seed')} ≠ {e['seed']} (같은 launch 에서 다시 출발?)")
     sc = read_scenario(e['scen'])

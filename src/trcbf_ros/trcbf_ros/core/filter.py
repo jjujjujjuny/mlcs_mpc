@@ -215,7 +215,7 @@ class SafetyFilter:
         return compiled
 
     def solver_name(self):
-        """For the run log, e.g. 'clarabel 0.11.1 tol 1e-09, rows numba 0.60.0, mrcbf units 12-31' (all methods)."""
+        """For the run log, e.g. 'clarabel 0.11.1 tol 1e-09, rows numba 0.60.0, mrcbf euclid 12-31' (all methods)."""
         from trcbf_ros.core.mrcbf import VERSION
         if self._conic is None:
             return 'exact'

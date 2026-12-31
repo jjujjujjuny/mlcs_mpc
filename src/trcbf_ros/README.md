@@ -32,8 +32,7 @@ launch 는 mlcs_mpc `track_viz` 에도 같은 `state_ref` 를 넘겨, RViz 의 �
 12-22 까지 MR-CBF 와 CC-CBF 는 cvxpy 를 거쳐 풀어서, 계산이 TRCBF 보다 약 7 ms 늦었다. 이번에는 세 방법이 모두 같은
 코드로 Clarabel 을 바로 부르고, 제약식 계산은 세 방법 모두 numba 로 컴파일한다 (`trcbf.yaml` 의 `compiled: true`,
 논문 Table III 와 같은 조건).
-MR-CBF 는 단위를 맞춘 식으로 바꿨다 (`core/mrcbf.py`): 방향 오차 (rad) 에 $\ell=\sqrt{\lambda_{\max}(P_{pp})/P_{\vartheta\vartheta}}$ 를,
-각속도에 $d$ 를 곱해 모두 m, m/s 로 잰다. 12-22 까지는 1 rad 를 1 m 로 쳤다. TRCBF 와 CC-CBF 의 식은 그대로다. 속도, $k_\alpha$, 장면, seed, noise 는 12-22 와 같다.
+세 방법의 식은 12-22 와 같다. MR-CBF 는 원 논문대로 가중치 없는 오차 크기 $\Vert e\Vert_2$ 를 쓴다 (`core/mrcbf.py`). 속도, $k_\alpha$, 장면, seed, noise 는 12-22 와 같다.
 실험 2 (margin) 도 같은 코드로 다시 돈다. 논문의 모든 실차 결과를 한 코드, 한 날에 얻는다.
 
 | 번호 | noise | seed 마다 순서 |
@@ -60,7 +59,7 @@ MR-CBF 는 단위를 맞춘 식으로 바꿨다 (`core/mrcbf.py`): 방향 오차
 4. 젯슨에 띄운 다른 프로그램을 모두 끈다: `./drive.sh quiet`.
 5. 거치대에서 세 방법을 한 번씩 띄운다: `./drive.sh trcbf bench:=true method:=trcbf` (이어서 `mrcbf`, `cccbf_eta`).
    처음 띄울 때는 컴파일하느라 수십 초 걸릴 수 있다 (다음부터는 저장된 것을 쓴다).
-   로그 json 의 `solver` 가 `clarabel …, rows numba 0.60.0, mrcbf units 12-31` (세 방법 모두 같다. 마지막이 없으면 옛 코드), `d` 0.175, `r_car` 0.3 인지, csv 의 `solve_ms` 가 20 보다 충분히 작은지 본다.
+   로그 json 의 `solver` 가 `clarabel …, rows numba 0.60.0, mrcbf euclid 12-31` (세 방법 모두 같다. 마지막이 없으면 옛 코드), `d` 0.175, `r_car` 0.3 인지, csv 의 `solve_ms` 가 20 보다 충분히 작은지 본다.
 6. 바닥의 장애물 원 (실험 1 은 arc015, 실험 2 는 side030), 녹화, 배터리는 12-18 절과 같다. 배터리는 가득 채워서 시작한다.
 
 **run**: 제어판 '자동 진행' 1~24 를 돌고, 장애물 표시와 배터리를 바꾼 뒤 25~40 을 돈다. 터미널에서는
