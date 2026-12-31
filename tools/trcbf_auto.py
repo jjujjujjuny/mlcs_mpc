@@ -810,7 +810,7 @@ class Auto:
     def stall_window(self, n):
         if self.a.stall is not None:
             return self.a.stall
-        return STALL_WINDOW_EXP2 if n > X.N_EXP1 else STALL_WINDOW
+        return STALL_WINDOW_EXP2 if X.N_EXP1 < n <= X.N_EXP2 else STALL_WINDOW
 
     def run_one(self, n):
         """→ dict(ok, reason, …). Stop 은 위로 던진다."""

@@ -40,8 +40,10 @@ launch 는 mlcs_mpc `track_viz` 에도 같은 `state_ref` 를 넘겨, RViz 의 �
 | 1~12 | aniso, seed 1~4 | trcbf → mrcbf → cccbf_eta |
 | 13~24 | iso, seed 1~4 | trcbf → mrcbf → cccbf_eta |
 | 25~40 | iso, seed 1~8 (장면 side030) | trcbf margin 끔 (M0) → margin 켬 (M1) |
+| 41~43 | aniso, seed 1 (장면 arc015), **k_alpha 6** 시험 | trcbf → mrcbf → cccbf_eta |
 
 - **run 당 8 바퀴** (12-22 까지 10).
+- 41~43 은 k_alpha 6 을 시험하는 run 이다. 1~3 번과 k_alpha 만 다르다. 바닥 표시가 arc015 라야 하므로 24 번 바로 뒤에 돌거나 표시를 되돌리고 돈다.
 - 번호의 뜻은 12-22 와 같다. BCBF 는 코드에는 있지만 이번 세션에는 넣지 않는다 (`tools/panel/exp_1218.py` 의 `BCBF = False`).
   제어판을 켜는 노트북과 젯슨이 같은 값이어야 한다. 도는 중에는 바꾸지 않는다.
 
@@ -63,7 +65,7 @@ launch 는 mlcs_mpc `track_viz` 에도 같은 `state_ref` 를 넘겨, RViz 의 �
 6. 바닥의 장애물 원 (실험 1 은 arc015, 실험 2 는 side030), 녹화, 배터리는 12-18 절과 같다. 배터리는 가득 채워서 시작한다.
 
 **run**: 제어판 '자동 진행' 1~24 를 돌고, 장애물 표시와 배터리를 바꾼 뒤 25~40 을 돈다. 터미널에서는
-`tools/panel/remote.sh auto start 1 24 8 10 gate=190 nexp=40`, 그다음 `… auto start 25 40 8 10 gate=190 nexp=40` (게이트는 12-22 와 같은 값).
+`tools/panel/remote.sh auto start 1 24 8 10 gate=190 nexp=43`, 그다음 `… auto start 25 40 8 10 gate=190 nexp=43`, k_alpha 시험은 `… auto start 41 43 8 10 gate=190 nexp=43` (게이트는 12-22 와 같은 값).
 QP infeasible 로 멈춘 run 은 결과이므로 그대로 기록하고 다음 번호로 넘어간다. 다시 돌리는 것은 장비 문제 (mocap 끊김, 조이스틱
 개입, 정체가 아닌 고장) 뿐이고, 결과를 보고 다시 돌리지 않는다.
 

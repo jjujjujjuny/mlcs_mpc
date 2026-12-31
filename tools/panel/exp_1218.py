@@ -5,9 +5,10 @@ PyQt·ROS 없이 돈다 (젯슨에서 시험 가능).
 
   실험 1  arc015, aniso 다음 iso, seed 1~4 × (trcbf AT/IT, mrcbf AM/IM, cccbf_eta AC/IC), 8 바퀴
           1~24 번 (aniso 1~12, 12-22 와 같은 번호). BCBF = True 면 bcbf AB/IB 가 더해져 1~32 번 (aniso 1~16)
-  모두 v_ref 1.5 · lookahead 0.99 · k_alpha 5. aniso 대체 (slow) 면 aniso 번호만 1.0 · 0.83 · 3.
+  모두 v_ref 1.5 · lookahead 0.99 · k_alpha 5 (41~43 은 6). aniso 대체 (slow) 면 aniso 번호만 1.0 · 0.83 · 3.
   실험 2  side030, trcbf iso, seed 1~8 × (margin 끔 M0, 켬 M1), 8 바퀴 — 실험 1 바로 뒤 번호 (25~40, BCBF = True 면 33~48)
           모든 실차 결과를 같은 코드 (Clarabel, numba) 로 얻으려고 같이 다시 돈다.
+  시험    arc015, aniso seed 1, k_alpha 6: trcbf KT, mrcbf KM, cccbf_eta KC — 실험 2 바로 뒤 번호 (41~43). 1~3 번과 k_alpha 만 다르다.
   12-22 까지의 표는 git 0ccc88c 에 있다.
 """
 import re
@@ -24,7 +25,10 @@ EXP_1218 = [('arc015', m, nz, sd, ('A' if nz == 'aniso' else 'I') + t, False)
             for m, t in _METHODS]
 N_EXP1 = len(EXP_1218)      # 실험 1 의 마지막 번호: 32 (BCBF) 또는 24
 EXP_1218 += [('side030', 'trcbf', 'iso', sd, 'M1' if mg else 'M0', mg) for sd in range(1, 9) for mg in (False, True)]
-N_EXP = len(EXP_1218)       # 48 (BCBF) 또는 40
+N_EXP2 = len(EXP_1218)      # 실험 2 의 마지막 번호: 48 (BCBF) 또는 40
+EXP_1218 += [('arc015', m, 'aniso', 1, t, False) for m, t in (('trcbf', 'KT'), ('mrcbf', 'KM'), ('cccbf_eta', 'KC'))]
+KA_TEST = 6.0               # 실험 2 뒤 번호 (41~43) 의 k_alpha. 1~40 은 5
+N_EXP = len(EXP_1218)       # 51 (BCBF) 또는 43
 SLOW_LAST = N_EXP1 // 2     # aniso 대체 (1.0 m/s) 가 적용되는 마지막 번호
 ANISO_CHECK = tuple(range(1, len(_METHODS) + 1))   # seed 1 의 aniso run
 
@@ -34,13 +38,14 @@ def exp_spec(n, slow=False):
     if not 1 <= int(n) <= N_EXP:
         raise ValueError(f'실험 번호는 1~{N_EXP}: {n}')
     sc, m, nz, sd, tag, mg = EXP_1218[n - 1]
-    v, l, ka = (1.0, 0.83, 3.0) if (n <= SLOW_LAST and slow) else (1.5, 0.99, 5.0)
+    v, l, ka = (1.0, 0.83, 3.0) if (n <= SLOW_LAST and slow) else (1.5, 0.99, KA_TEST if n > N_EXP2 else 5.0)
     return dict(scen=sc, method=m, noise=nz, seed=sd, tag=tag, margin=mg, v=v, l=l, ka=ka)
 
 
 def exp_label(n):
     sc, m, nz, sd, tag, mg = EXP_1218[n - 1]
-    return f'{n:2d}  실험{1 if n <= N_EXP1 else 2} {sc} {m} {nz} seed {sd} {tag}' + (' margin' if mg else '')
+    kind = '실험1' if n <= N_EXP1 else '실험2' if n <= N_EXP2 else f'시험 ka{KA_TEST:g}'
+    return f'{n:2d}  {kind} {sc} {m} {nz} seed {sd} {tag}' + (' margin' if mg else '')
 
 
 def trcbf_opts(ka, noise, margin, seed, tag='', exp=0, reverse=True, qv=True, dead=True, gamma='0.95'):
