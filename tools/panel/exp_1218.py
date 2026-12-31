@@ -3,18 +3,18 @@
 제어판 (car_panel.py, 노트북 PyQt) 과 젯슨 자동 진행기 (tools/trcbf_auto.py) 가 같이 import 한다.
 PyQt·ROS 없이 돈다 (젯슨에서 시험 가능).
 
-  실험 1  arc015, aniso 다음 iso, seed 1~4 × (trcbf AT/IT, mrcbf AM/IM, cccbf_eta AC/IC, bcbf AB/IB), 8 바퀴
-          BCBF = True 면 1~32 번 (aniso 1~16), False 면 1~24 번 (aniso 1~12, 12-22 와 같은 번호)
+  실험 1  arc015, aniso 다음 iso, seed 1~4 × (trcbf AT/IT, mrcbf AM/IM, cccbf_eta AC/IC), 8 바퀴
+          1~24 번 (aniso 1~12, 12-22 와 같은 번호). BCBF = True 면 bcbf AB/IB 가 더해져 1~32 번 (aniso 1~16)
   모두 v_ref 1.5 · lookahead 0.99 · k_alpha 5. aniso 대체 (slow) 면 aniso 번호만 1.0 · 0.83 · 3.
-  실험 2  side030, trcbf iso, seed 1~8 × (margin 끔 M0, 켬 M1), 8 바퀴 — 실험 1 바로 뒤 번호 (33~48, BCBF = False 면 25~40)
+  실험 2  side030, trcbf iso, seed 1~8 × (margin 끔 M0, 켬 M1), 8 바퀴 — 실험 1 바로 뒤 번호 (25~40, BCBF = True 면 33~48)
           모든 실차 결과를 같은 코드 (Clarabel, numba) 로 얻으려고 같이 다시 돈다.
   12-22 까지의 표는 git 0ccc88c 에 있다.
 """
 import re
 
-# ★ BCBF 를 넣을지 — 세션을 시작하기 전에 정하고, 도는 중에는 바꾸지 않는다 (번호가 달라진다).
+# ★ BCBF 를 넣을지 — 12-31 세션은 넣지 않는다. 도는 중에는 바꾸지 않는다 (번호가 달라진다).
 # 제어판 (노트북) 과 젯슨이 같은 값이어야 한다.
-BCBF = True
+BCBF = False
 LAPS = 8                    # run 당 바퀴 수 (12-22 까지 10)
 _METHODS = (('trcbf', 'T'), ('mrcbf', 'M'), ('cccbf_eta', 'C')) + ((('bcbf', 'B'),) if BCBF else ())
 

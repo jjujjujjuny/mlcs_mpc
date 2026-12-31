@@ -27,44 +27,44 @@ launch 는 mlcs_mpc `track_viz` 에도 같은 `state_ref` 를 넘겨, RViz 의 �
 새 지시는 이 절의 맨 위에 쌓는다. 항목마다 무엇을 몇 번, 어떤 순서로 돌릴지만 적고, 설정의 뜻은 아래 "설정" 절에 있다.
 로그는 지금처럼 `data/runs/runs_<날짜>_trcbf.tar.gz` 로 올린다.
 
-### 2026-12-31 작성 — 실험 1, 2 를 모두 같은 코드로 다시 (48 run)
+### 2026-12-31 작성 — 실험 1, 2 를 모두 같은 코드로 다시 (40 run)
 
-12-22 까지 MR-CBF 와 CC-CBF 는 cvxpy 를 거쳐 풀어서, 계산이 TRCBF 보다 약 7 ms 늦었다. 이번에는 네 방법이 모두 같은
-코드로 Clarabel 을 바로 부르고, 제약식 계산은 네 방법 모두 numba 로 컴파일한다 (`trcbf.yaml` 의 `compiled: true`,
-논문 Table III 와 같은 조건). BCBF 도 넣는다.
+12-22 까지 MR-CBF 와 CC-CBF 는 cvxpy 를 거쳐 풀어서, 계산이 TRCBF 보다 약 7 ms 늦었다. 이번에는 세 방법이 모두 같은
+코드로 Clarabel 을 바로 부르고, 제약식 계산은 세 방법 모두 numba 로 컴파일한다 (`trcbf.yaml` 의 `compiled: true`,
+논문 Table III 와 같은 조건).
 MR-CBF 는 단위를 맞춘 식으로 바꿨다 (`core/mrcbf.py`): 방향 오차 (rad) 에 $\ell=\sqrt{\lambda_{\max}(P_{pp})/P_{\vartheta\vartheta}}$ 를,
-각속도에 $d$ 를 곱해 모두 m, m/s 로 잰다. 12-22 까지는 1 rad 를 1 m 로 쳤다. 다른 세 방법의 식은 그대로다. 속도, $k_\alpha$, 장면, seed, noise 는 12-22 와 같다.
+각속도에 $d$ 를 곱해 모두 m, m/s 로 잰다. 12-22 까지는 1 rad 를 1 m 로 쳤다. TRCBF 와 CC-CBF 의 식은 그대로다. 속도, $k_\alpha$, 장면, seed, noise 는 12-22 와 같다.
 실험 2 (margin) 도 같은 코드로 다시 돈다. 논문의 모든 실차 결과를 한 코드, 한 날에 얻는다.
 
 | 번호 | noise | seed 마다 순서 |
 |---|---|---|
-| 1~16 | aniso, seed 1~4 | trcbf → mrcbf → cccbf_eta → bcbf |
-| 17~32 | iso, seed 1~4 | trcbf → mrcbf → cccbf_eta → bcbf |
-| 33~48 | iso, seed 1~8 (장면 side030) | trcbf margin 끔 (M0) → margin 켬 (M1) |
+| 1~12 | aniso, seed 1~4 | trcbf → mrcbf → cccbf_eta |
+| 13~24 | iso, seed 1~4 | trcbf → mrcbf → cccbf_eta |
+| 25~40 | iso, seed 1~8 (장면 side030) | trcbf margin 끔 (M0) → margin 켬 (M1) |
 
 - **run 당 8 바퀴** (12-22 까지 10).
-- BCBF 를 빼기로 하면 시작하기 **전에** `tools/panel/exp_1218.py` 의 `BCBF = True` 를 `False` 로 바꾼다. 그러면 실험 1 이 1~24,
-  실험 2 가 25~40 번이고 번호가 12-22 와 같다. 제어판을 켜는 노트북과 젯슨이 같은 값이어야 한다. 도는 중에는 바꾸지 않는다.
+- 번호의 뜻은 12-22 와 같다. BCBF 는 코드에는 있지만 이번 세션에는 넣지 않는다 (`tools/panel/exp_1218.py` 의 `BCBF = False`).
+  제어판을 켜는 노트북과 젯슨이 같은 값이어야 한다. 도는 중에는 바꾸지 않는다.
 
 **시작 전**
 
 1. 젯슨 `~/mlcs_mpc` (`main`) 에 `trcbf` 를 합치고 빌드한다:
    `git pull && git merge origin/trcbf`, 그다음
    `cd ~/f1tenth_ws && colcon build --symlink-install --packages-select trcbf_ros && source install/setup.bash`.
-2. 제어판을 켜는 노트북의 `mlcs_mpc` 도 젯슨과 같은 커밋으로 맞추고 제어판을 다시 켠다. 번호의 뜻이 바뀌었다 (4 번이 이제 bcbf).
+2. 제어판을 켜는 노트북의 `mlcs_mpc` 도 젯슨과 같은 커밋으로 맞추고 제어판을 다시 켠다.
 3. numba 를 설치하고 확인한다 (cvxpy 는 이제 쓰지 않는다). numpy 가 1.26.x 그대로인지 꼭 본다:
    `python3 -m pip install --user "numba==0.60.0" "numpy<2"`
    `python3 -c "import numpy, scipy, clarabel, numba; print(numpy.__version__, scipy.__version__, clarabel.__version__, numba.__version__)"`
    `python3 ~/mlcs_mpc/src/trcbf_ros/test/test_core.py compiled clarabel program bcbf every`  (모두 ✓, skipped 는 cvxpy 만)
-   numba 가 설치되지 않으면 `trcbf.yaml` 의 `compiled: true` 를 `false` 로 바꾸고 48 run 을 모두 그렇게 돈다. 섞지 않는다.
+   numba 가 설치되지 않으면 `trcbf.yaml` 의 `compiled: true` 를 `false` 로 바꾸고 40 run 을 모두 그렇게 돈다. 섞지 않는다.
 4. 젯슨에 띄운 다른 프로그램을 모두 끈다: `./drive.sh quiet`.
-5. 거치대에서 네 방법을 한 번씩 띄운다: `./drive.sh trcbf bench:=true method:=trcbf` (이어서 `mrcbf`, `cccbf_eta`, `bcbf`).
+5. 거치대에서 세 방법을 한 번씩 띄운다: `./drive.sh trcbf bench:=true method:=trcbf` (이어서 `mrcbf`, `cccbf_eta`).
    처음 띄울 때는 컴파일하느라 수십 초 걸릴 수 있다 (다음부터는 저장된 것을 쓴다).
-   로그 json 의 `solver` 가 `clarabel …, rows numba 0.60.0, mrcbf units 12-31` (네 방법 모두 같다. 마지막이 없으면 옛 코드), `d` 0.175, `r_car` 0.3 인지, csv 의 `solve_ms` 가 20 보다 충분히 작은지 본다.
+   로그 json 의 `solver` 가 `clarabel …, rows numba 0.60.0, mrcbf units 12-31` (세 방법 모두 같다. 마지막이 없으면 옛 코드), `d` 0.175, `r_car` 0.3 인지, csv 의 `solve_ms` 가 20 보다 충분히 작은지 본다.
 6. 바닥의 장애물 원 (실험 1 은 arc015, 실험 2 는 side030), 녹화, 배터리는 12-18 절과 같다. 배터리는 가득 채워서 시작한다.
 
-**run**: 제어판 '자동 진행' 1~32 를 돌고, 장애물 표시와 배터리를 바꾼 뒤 33~48 을 돈다. 터미널에서는
-`tools/panel/remote.sh auto start 1 32 8 10 gate=190 nexp=48`, 그다음 `… auto start 33 48 8 10 gate=190 nexp=48` (게이트는 12-22 와 같은 값).
+**run**: 제어판 '자동 진행' 1~24 를 돌고, 장애물 표시와 배터리를 바꾼 뒤 25~40 을 돈다. 터미널에서는
+`tools/panel/remote.sh auto start 1 24 8 10 gate=190 nexp=40`, 그다음 `… auto start 25 40 8 10 gate=190 nexp=40` (게이트는 12-22 와 같은 값).
 QP infeasible 로 멈춘 run 은 결과이므로 그대로 기록하고 다음 번호로 넘어간다. 다시 돌리는 것은 장비 문제 (mocap 끊김, 조이스틱
 개입, 정체가 아닌 고장) 뿐이고, 결과를 보고 다시 돌리지 않는다.
 
