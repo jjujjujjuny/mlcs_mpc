@@ -32,18 +32,19 @@ launch 는 mlcs_mpc `track_viz` 에도 같은 `state_ref` 를 넘겨, RViz 의 �
 12-22 까지 MR-CBF 와 CC-CBF 는 cvxpy 를 거쳐 풀어서, 계산이 TRCBF 보다 약 7 ms 늦었다. 이번에는 세 방법이 모두 같은
 코드로 Clarabel 을 바로 부르고, 제약식 계산은 세 방법 모두 numba 로 컴파일한다 (`trcbf.yaml` 의 `compiled: true`,
 논문 Table III 와 같은 조건).
-세 방법의 식은 12-22 와 같다. MR-CBF 는 원 논문대로 가중치 없는 오차 크기 $\Vert e\Vert_2$ 를 쓴다 (`core/mrcbf.py`). 속도, $k_\alpha$, 장면, seed, noise 는 12-22 와 같다.
+세 방법의 식은 12-22 와 같다. MR-CBF 는 원 논문대로 가중치 없는 오차 크기 $\Vert e\Vert_2$ 를 쓴다 (`core/mrcbf.py`). 속도, 장면, seed, noise 는 12-22 와 같다.
 실험 2 (margin) 도 같은 코드로 다시 돈다. 논문의 모든 실차 결과를 한 코드, 한 날에 얻는다.
 
 | 번호 | noise | seed 마다 순서 |
 |---|---|---|
-| 1~12 | aniso, seed 1~4 | trcbf → mrcbf → cccbf_eta |
-| 13~24 | iso, seed 1~4 | trcbf → mrcbf → cccbf_eta |
-| 25~40 | iso, seed 1~8 (장면 side030) | trcbf margin 끔 (M0) → margin 켬 (M1) |
+| 1~12 | aniso, seed 1~4, **k_alpha 6** | trcbf → mrcbf → cccbf_eta |
+| 13~24 | iso, seed 1~4, **k_alpha 6** | trcbf → mrcbf → cccbf_eta |
+| 25~40 | iso, seed 1~8 (장면 side030), k_alpha 5 | trcbf margin 끔 (M0) → margin 켬 (M1) |
 | 41~43 | aniso, seed 1 (장면 arc015), **k_alpha 6** 시험 | trcbf → mrcbf → cccbf_eta |
 
 - **run 당 8 바퀴** (12-22 까지 10).
-- 41~43 은 k_alpha 6 을 시험하는 run 이다. 1~3 번과 k_alpha 만 다르다. 바닥 표시가 arc015 라야 하므로 24 번 바로 뒤에 돌거나 표시를 되돌리고 돈다.
+- 실험 1 의 k_alpha 를 12-31 저녁에 5 에서 6 으로 바꿨다. 그전에 k_alpha 5 로 돈 1~24 번은 csv 이름에 `_ka5` 가 있고, 새 run (`_ka6`) 과 섞어 세지 않는다.
+- 41~43 은 k_alpha 6 을 먼저 시험한 run 이다 (지금의 1~3 번과 같은 설정). 바닥 표시가 arc015 라야 하므로 24 번 바로 뒤에 돌거나 표시를 되돌리고 돈다.
 - 번호의 뜻은 12-22 와 같다. BCBF 는 코드에는 있지만 이번 세션에는 넣지 않는다 (`tools/panel/exp_1218.py` 의 `BCBF = False`).
   제어판을 켜는 노트북과 젯슨이 같은 값이어야 한다. 도는 중에는 바꾸지 않는다.
 
