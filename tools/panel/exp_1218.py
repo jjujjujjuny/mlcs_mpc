@@ -13,6 +13,7 @@ PyQt·ROS 없이 돈다 (젯슨에서 시험 가능).
           설정마다 aniso trcbf · cccbf_eta, iso trcbf · cccbf_eta — 실험 2 바로 뒤 번호 (41~52)
   CC-CBF 원래 식 (01-01)  arc015, method cccbf (z = 1.64, cccbf_eta 는 2.80), 나머지 설정은 1~24 와 같다.
           aniso seed 1~4, iso seed 1~4 (53~60)
+  큰 원 + 콘 (01-01)  arc015_cone, aniso seed 1, 2 × (trcbf GT, mrcbf GM) (61~64). 설정은 1~24 와 같다. ★ 게이트는 110 (190 은 콘 옆)
   12-22 까지의 표는 git 0ccc88c 에 있다.
 """
 import re
@@ -45,7 +46,12 @@ for _nz in ('aniso', 'iso'):
     for _sd in (1, 2, 3, 4):
         EXP_1218.append(('arc015', 'cccbf', _nz, _sd, 'PC', False))
         TEST_OF[len(EXP_1218)] = PLAIN
-N_EXP = len(EXP_1218)       # 68 (BCBF) 또는 60
+CONE = ('큰 원 + 콘', 'G', {})
+for _sd in (1, 2):
+    for _m, _c in (('trcbf', 'T'), ('mrcbf', 'M')):
+        EXP_1218.append(('arc015_cone', _m, 'aniso', _sd, 'G' + _c, False))
+        TEST_OF[len(EXP_1218)] = CONE
+N_EXP = len(EXP_1218)       # 72 (BCBF) 또는 64
 SLOW_LAST = N_EXP1 // 2     # aniso 대체 (1.0 m/s) 가 적용되는 마지막 번호
 ANISO_CHECK = tuple(range(1, len(_METHODS) + 1))   # seed 1 의 aniso run
 

@@ -27,6 +27,23 @@ launch 는 mlcs_mpc `track_viz` 에도 같은 `state_ref` 를 넘겨, RViz 의 �
 새 지시는 이 절의 맨 위에 쌓는다. 항목마다 무엇을 몇 번, 어떤 순서로 돌릴지만 적고, 설정의 뜻은 아래 "설정" 절에 있다.
 로그는 지금처럼 `data/runs/runs_<날짜>_trcbf.tar.gz` 로 올린다.
 
+### 2027-01-01 작성 (3) — 큰 원 + 콘 시험 4 run (61~64)
+
+장면 `arc015_cone`: arc015 의 큰 원은 그대로 두고, 맞은편 직선 바깥쪽에 콘 (r 0.10, 중심 mocap (-1.88, -0.40)) 을 하나 더한다.
+맞은편 직선이 큰 원과 콘 사이의 통로가 된다 (기준 경로에서 안전 원까지 0.29 m, 0.22 m). 나머지 설정은 1~24 번과 같다.
+
+| 번호 | method | noise | seed |
+|---|---|---|---|
+| 61, 62 | trcbf, mrcbf | aniso | 1 |
+| 63, 64 | trcbf, mrcbf | aniso | 2 |
+
+- **★ 게이트는 110 이다** (190 은 콘 옆이라 MR-CBF 가 시작하자마자 해가 없다): `tools/panel/remote.sh auto start 61 64 8 10 gate=110 nexp=64`.
+  제어판에서는 게이트 번호 칸을 110 으로 바꾼다.
+- **시작 전**: 새 장면 파일이 있어 빌드가 필요하다 (`colcon build --symlink-install --packages-select trcbf_ros`).
+  콘은 가상이다. 실제로 놓으면 영상용이고, 차체 옆면에서 약 0.38 m 떨어진다. 출발 전 접근 구간은 필터 없이 기준 경로를 달린다.
+- MR-CBF 는 통로에서 아주 느려지거나 (예상 0.3 m/s) 멈출 수 있다. 정체나 QP infeasible 로 끝나도 결과이므로 다시 돌리지 않는다.
+- 세는 것: 통로 (콘 앞뒤 0.5 m) 의 통과 시간과 최저 속도, 두 장애물 각각의 최소 거리, h < 0, infeasible, 완주.
+
 ### 2027-01-01 작성 (2) — CC-CBF 원래 식 8 run (53~60)
 
 method `cccbf` (z = 1.64, 정규분포의 95 % 값). 지금까지의 `cccbf_eta` 는 TRCBF 와 같은 √η = 2.80 을 썼다.
@@ -37,7 +54,7 @@ method `cccbf` (z = 1.64, 정규분포의 95 % 값). 지금까지의 `cccbf_eta`
 | 53~56 | aniso | 1~4 |
 | 57~60 | iso | 1~4 |
 
-- **run**: 제어판 '자동 진행' 53~60, 또는 `tools/panel/remote.sh auto start 53 60 8 10 gate=190 nexp=60`.
+- **run**: 제어판 '자동 진행' 53~60, 또는 `tools/panel/remote.sh auto start 53 60 8 10 gate=190 nexp=64`.
 - 나온 run 은 모두 센다. 다시 돌리는 것은 장비 문제뿐이고, 그때는 첫 시도의 로그도 남기고 이유를 README 에 적는다.
 - 세는 것: 실제 위치가 안전 원에 들어간 (h < 0) 통과와 run 의 수. QP infeasible 로 끝난 run 은 따로 센다.
 
@@ -54,8 +71,8 @@ method `cccbf` (z = 1.64, 정규분포의 95 % 값). 지금까지의 `cccbf_eta`
 
 - noise 1.5 배: 주입하는 noise 와 EKF 의 R 이 같이 바뀐다. iso 7.5 cm, aniso 앞뒤 22.5 cm · 옆 4.5 cm, heading 4.5°.
 - **시작 전**: 젯슨에서 `git pull && git merge origin/trcbf` 뒤 `colcon build --symlink-install --packages-select trcbf_ros` (launch 가 바뀌었다).
-  제어판 노트북도 같은 커밋으로 맞추고 제어판을 다시 켠다 (실험 수 60). 바닥 표시는 arc015.
-- **run**: 제어판 '자동 진행' 41~52, 또는 `tools/panel/remote.sh auto start 41 52 8 10 gate=190 nexp=60`.
+  제어판 노트북도 같은 커밋으로 맞추고 제어판을 다시 켠다 (실험 수 64). 바닥 표시는 arc015.
+- **run**: 제어판 '자동 진행' 41~52, 또는 `tools/panel/remote.sh auto start 41 52 8 10 gate=190 nexp=64`.
 - QP infeasible 로 끝난 run 은 결과다. 장애물 앞에 계속 서 있어서 (정체) 진행기가 멈춘 run 도 결과이므로, 다시 돌리지 않고 다음 번호로 넘어간다.
 - 1~24 번의 k_alpha 는 5 로 되돌렸다 (12-31 저녁에는 6).
 
@@ -96,7 +113,7 @@ method `cccbf` (z = 1.64, 정규분포의 95 % 값). 지금까지의 `cccbf_eta`
 6. 바닥의 장애물 원 (실험 1 은 arc015, 실험 2 는 side030), 녹화, 배터리는 12-18 절과 같다. 배터리는 가득 채워서 시작한다.
 
 **run**: 제어판 '자동 진행' 1~24 를 돌고, 장애물 표시와 배터리를 바꾼 뒤 25~40 을 돈다. 터미널에서는
-`tools/panel/remote.sh auto start 1 24 8 10 gate=190 nexp=60`, 그다음 `… auto start 25 40 8 10 gate=190 nexp=60` (게이트는 12-22 와 같은 값).
+`tools/panel/remote.sh auto start 1 24 8 10 gate=190 nexp=64`, 그다음 `… auto start 25 40 8 10 gate=190 nexp=64` (게이트는 12-22 와 같은 값).
 QP infeasible 로 멈춘 run 은 결과이므로 그대로 기록하고 다음 번호로 넘어간다. 다시 돌리는 것은 장비 문제 (mocap 끊김, 조이스틱
 개입, 정체가 아닌 고장) 뿐이고, 결과를 보고 다시 돌리지 않는다.
 

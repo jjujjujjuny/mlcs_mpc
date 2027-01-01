@@ -1,0 +1,13 @@
+# 시나리오 arc015_cone (2027-01-01): arc015 의 큰 원 (r 0.8) 은 그대로 두고, 맞은편 직선 바깥쪽에 콘 (r 0.10) 하나를 더한다.
+# 첫 직선은 지금까지처럼 큰 원을 비켜 가고, 맞은편 직선은 큰 원과 콘 사이의 통로를 지난다.
+# 통로에서 기준 경로의 여유 (안전 원까지, r_car 0.30): 큰 원 쪽 0.29 m, 콘 쪽 0.22 m. 콘 중심은 mocap 좌표 (-1.88, -0.40).
+# ★ 게이트 출발은 190 (s 9.50) 을 쓰지 않는다: 콘에서 28 cm 지난 곳이라 시작 때의 큰 P (= R) 로 MR-CBF 의 해가 없다. 110 (s 5.50) 을 쓴다.
+# 장애물은 가상이다.
+name: arc015_cone
+description: arc015 plus a cone (r 0.10) outside the opposite straight, which forms a passage with the 0.8 m circle
+path: {kind: file, file: o_track.csv}
+start: {s: 0.0}
+obstacles:
+  - {shape: circle, size: {r: 0.8}, at: {s: 3.1, d: 0.97}}
+  - {shape: circle, size: {r: 0.10}, at: {s: 9.22, d: -0.62}}
+end: {laps: 1, time_limit: 60}
