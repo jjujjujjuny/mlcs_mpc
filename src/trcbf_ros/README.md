@@ -27,54 +27,41 @@ launch 는 mlcs_mpc `track_viz` 에도 같은 `state_ref` 를 넘겨, RViz 의 �
 새 지시는 이 절의 맨 위에 쌓는다. 항목마다 무엇을 몇 번, 어떤 순서로 돌릴지만 적고, 설정의 뜻은 아래 "설정" 절에 있다.
 로그는 지금처럼 `data/runs/runs_<날짜>_trcbf.tar.gz` 로 올린다.
 
-### 2027-01-01 작성 (3) — 큰 원 + 콘 시험 4 run (61~64)
+### 2027-01-02 작성 — 실험 3: 큰 원을 경로 쪽으로 5 cm (41~64, 24 run)
 
-장면 `arc015_cone`: arc015 의 큰 원은 그대로 두고, 맞은편 직선 바깥쪽에 콘 (r 0.10, 중심 mocap (-1.88, -0.40)) 을 하나 더한다.
-맞은편 직선이 큰 원과 콘 사이의 통로가 된다 (기준 경로에서 안전 원까지 0.29 m, 0.22 m). 나머지 설정은 1~24 번과 같다.
+장면 `arc020`: arc015 의 큰 원 (r 0.8) 을 크기는 그대로 두고 경로 쪽으로 5 cm 옮겼다. 중심은 mocap (0.080, 0.262) 이다
+(arc015 는 (0.033, 0.246)). 안전 원이 경로를 넘는 깊이가 13 cm 에서 18 cm 가 된다. 콘은 없다.
+나머지는 1~24 번과 모두 같다: k_alpha 5, v_ref 1.5, lookahead 0.99, 측정 10 Hz, 기본 noise, 후진 켬, cccbf_eta (z = 2.80), 8 바퀴.
 
-| 번호 | method | noise | seed |
-|---|---|---|---|
-| 61, 62 | trcbf, mrcbf | aniso | 1 |
-| 63, 64 | trcbf, mrcbf | aniso | 2 |
-
-- **★ 게이트는 110 이다** (190 은 콘 옆이라 MR-CBF 가 시작하자마자 해가 없다): `tools/panel/remote.sh auto start 61 64 8 10 gate=110 nexp=64`.
-  제어판에서는 게이트 번호 칸을 110 으로 바꾼다.
-- **시작 전**: 새 장면 파일이 있어 빌드가 필요하다 (`colcon build --symlink-install --packages-select trcbf_ros`).
-  콘은 가상이다. 실제로 놓으면 영상용이고, 차체 옆면에서 약 0.38 m 떨어진다. 출발 전 접근 구간은 필터 없이 기준 경로를 달린다.
-- MR-CBF 는 통로에서 아주 느려지거나 (예상 0.3 m/s) 멈출 수 있다. 정체나 QP infeasible 로 끝나도 결과이므로 다시 돌리지 않는다.
-- 세는 것: 통로 (콘 앞뒤 0.5 m) 의 통과 시간과 최저 속도, 두 장애물 각각의 최소 거리, h < 0, infeasible, 완주.
-
-### 2027-01-01 작성 (2) — CC-CBF 원래 식 8 run (53~60)
-
-method `cccbf` (z = 1.64, 정규분포의 95 % 값). 지금까지의 `cccbf_eta` 는 TRCBF 와 같은 √η = 2.80 을 썼다.
-장면 arc015, k_alpha 5, v_ref 1.5, 10 Hz, 기본 noise, 후진 켬, 8 바퀴로 1~24 번과 같다. 비교 대상은 12-31 의 1~24 번이다.
-
-| 번호 | noise | seed |
+| 번호 | noise | seed 마다 순서 |
 |---|---|---|
-| 53~56 | aniso | 1~4 |
-| 57~60 | iso | 1~4 |
+| 41~52 | aniso, seed 1~4 | trcbf → mrcbf → cccbf_eta |
+| 53~64 | iso, seed 1~4 | trcbf → mrcbf → cccbf_eta |
 
-- **run**: 제어판 '자동 진행' 53~60, 또는 `tools/panel/remote.sh auto start 53 60 8 10 gate=190 nexp=64`.
-- 나온 run 은 모두 센다. 다시 돌리는 것은 장비 문제뿐이고, 그때는 첫 시도의 로그도 남기고 이유를 README 에 적는다.
-- 세는 것: 실제 위치가 안전 원에 들어간 (h < 0) 통과와 run 의 수. QP infeasible 로 끝난 run 은 따로 센다.
+- **시작 전 (젯슨)**: 커밋하지 않은 임시 표가 있으면 먼저 따로 보관한다. 그다음 `git pull && git merge origin/trcbf`,
+  `colcon build --symlink-install --packages-select trcbf_ros` (새 장면 파일).
+- **★ 젯슨의 표 확인**: 자동 진행은 젯슨의 표로 돈다. 예전 표도 run 수가 64 라 nexp 대조로는 걸러지지 않는다. 젯슨에서
+  `cd tools/panel && python3 -c "import exp_1218 as X; print(X.exp_label(41))"` 이
+  `41  실험3 [큰 원 5 cm] arc020 trcbf aniso seed 1 DT ka5` 를 내는지 본다. 제어판 노트북도 같은 커밋으로 맞추고 다시 켠다.
+- **★ 게이트 출발**: 제어판으로 돌리면 '게이트 출발' 을 켜고 190 을 넣는다 (기본은 꺼짐이고, 꺼진 채로 돌아도 걸러지지 않는다).
+- 바닥에 원을 표시했으면 중심을 5 cm 옮긴다. 배터리는 가득 채운다.
+- **run**: 제어판 '자동 진행' 41~64, 또는 `tools/panel/remote.sh auto start 41 64 8 10 gate=190 nexp=64`.
+- 나온 run 은 모두 센다. QP infeasible 이나 정체로 끝난 run 도 결과이므로 그대로 두고 다음 번호로 넘어간다 (정체면
+  진행기가 멈추고 기다린다: `tools/panel/remote.sh auto resume next`). 다시 돌리는 것은 장비 문제 (mocap 끊김,
+  조이스틱 개입) 뿐이고, 그때는 첫 시도의 로그도 남기고 이유를 README 에 적는다.
+- 세는 것: 중단 (infeasible, 정체), h < 0, 정지·후진 명령이 나온 통과, 원까지의 최소 거리.
 
-### 2027-01-01 작성 — 설정을 하나씩 바꾼 시험 12 run (41~52)
+### 예전 번호 41~99 (2027-01-01~02 의 시험, 표에서 뺌)
 
-1~24 번 (k_alpha 5) 에서 **설정 하나만** 바꾸고 나머지는 그대로 둔다. 장면 arc015, seed 1, v_ref 1.5, lookahead 0.99, 8 바퀴.
-목적은 본 실험으로 다시 돌 설정이 있는지 보는 것이다. 이 12 run 은 1~24 번과 섞어 세지 않는다.
+41~64 를 실험 3 에 쓰면서 아래 시험은 표에서 뺐다. 로그의 csv 이름에는 그때의 번호가 남아 있다. **같은 번호라도 장면 이름
+(arc020) 이 다르면 다른 run 이다.** 1~64 의 정의와 지시는 git 1d33423 에 있다.
 
-| 번호 | 바꾸는 것 | 순서 | csv 이름 |
-|---|---|---|---|
-| 41~44 | 후진 끔 (`reverse:=false`) | aniso trcbf → aniso cccbf_eta → iso trcbf → iso cccbf_eta | `_norev` |
-| 45~48 | 측정 5 Hz (`meas_rate:=5`, 1~40 은 10) | 같음 | `_m5` |
-| 49~52 | noise 1.5 배 (`noise_scale:=1.5`) | 같음 | `_n1.5` |
-
-- noise 1.5 배: 주입하는 noise 와 EKF 의 R 이 같이 바뀐다. iso 7.5 cm, aniso 앞뒤 22.5 cm · 옆 4.5 cm, heading 4.5°.
-- **시작 전**: 젯슨에서 `git pull && git merge origin/trcbf` 뒤 `colcon build --symlink-install --packages-select trcbf_ros` (launch 가 바뀌었다).
-  제어판 노트북도 같은 커밋으로 맞추고 제어판을 다시 켠다 (실험 수 64). 바닥 표시는 arc015.
-- **run**: 제어판 '자동 진행' 41~52, 또는 `tools/panel/remote.sh auto start 41 52 8 10 gate=190 nexp=64`.
-- QP infeasible 로 끝난 run 은 결과다. 장애물 앞에 계속 서 있어서 (정체) 진행기가 멈춘 run 도 결과이므로, 다시 돌리지 않고 다음 번호로 넘어간다.
-- 1~24 번의 k_alpha 는 5 로 되돌렸다 (12-31 저녁에는 6).
+| 예전 번호 | 내용 | 로그 |
+|---|---|---|
+| 41~52 | arc015 에서 하나씩 바꿈: 후진 끔, 측정 5 Hz, noise 1.5 배 | 올리지 않음 |
+| 53~60 | arc015, CC-CBF 원래 식 (z 1.64) | 올리지 않음 |
+| 61~84 | 큰 원 + 콘 (arc015_cone), aniso 61~72, iso 73~84 | `runs_20270101_trcbf_cone`, `runs_20270102_trcbf_cone_iso` |
+| 85~99 | 젯슨의 임시 표로 돈 시험 (다른 장면, 콘 장면의 noise 1.5 배) | 올리지 않음 |
 
 ### 2026-12-31 작성 — 실험 1, 2 를 모두 같은 코드로 다시 (40 run)
 
@@ -91,7 +78,7 @@ method `cccbf` (z = 1.64, 정규분포의 95 % 값). 지금까지의 `cccbf_eta`
 | 25~40 | iso, seed 1~8 (장면 side030), k_alpha 5 | trcbf margin 끔 (M0) → margin 켬 (M1) |
 
 - **run 당 8 바퀴** (12-22 까지 10).
-- 실험 1 은 12-31 에 k_alpha 5 로 한 번 (csv 이름 `_ka5`), 저녁에 6 으로 한 번 (`_ka6`) 돌았다. 둘을 섞어 세지 않는다. 01-01 부터 표는 다시 5 다. 그날의 41~43 번 (k_alpha 6 시험 3 run) 은 지금의 41~43 번과 다른 run 이다.
+- 실험 1 은 12-31 에 k_alpha 5 로 한 번 (csv 이름 `_ka5`), 저녁에 6 으로 한 번 (`_ka6`) 돌았다. 둘을 섞어 세지 않는다. 01-01 부터 표는 다시 5 다. 그날의 41~43 번 (k_alpha 6 시험 3 run, arc015) 은 실험 3 의 41~43 번과 다른 run 이다.
 - 번호의 뜻은 12-22 와 같다. BCBF 는 코드에는 있지만 이번 세션에는 넣지 않는다 (`tools/panel/exp_1218.py` 의 `BCBF = False`).
   제어판을 켜는 노트북과 젯슨이 같은 값이어야 한다. 도는 중에는 바꾸지 않는다.
 

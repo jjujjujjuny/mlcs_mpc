@@ -1,0 +1,11 @@
+# 시나리오 arc020 (2027-01-02): arc015 의 큰 원 (r 0.8) 을 크기는 그대로 두고 경로 쪽으로 5 cm 옮긴다 (d 0.97 → 0.92).
+# 원의 중심은 mocap 좌표 (0.080, 0.262) 이다 (arc015 는 (0.033, 0.246)). 안전 원 (0.8 + r_car 0.30) 이 경로를 넘는 깊이가
+# 13 cm 에서 18 cm 가 된다. 이름의 020 은 arc015 와 같은 기준 (r_car 0.32 일 때 cm) 이다. 게이트는 arc015 와 같은 190 을 쓴다.
+# 장애물은 가상이다.
+name: arc020
+description: arc015 with the 0.8 m circle moved 5 cm towards the path; its safety boundary crosses the path by 18 cm (r_car 0.30)
+path: {kind: file, file: o_track.csv}
+start: {s: 0.0}
+obstacles:
+  - {shape: circle, size: {r: 0.8}, at: {s: 3.1, d: 0.92}}
+end: {laps: 1, time_limit: 60}
