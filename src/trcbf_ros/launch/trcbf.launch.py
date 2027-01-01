@@ -87,6 +87,8 @@ def generate_launch_description():
         DeclareLaunchArgument('meas_rate', default_value='',
                               description='측정·EKF 갱신 주기 [Hz] (control_rate 50 의 약수: 50, 25, 10, 5, 2, 1)'),
         DeclareLaunchArgument('noise', default_value='', description='iso | aniso'),
+        DeclareLaunchArgument('noise_scale', default_value='',
+                              description='주입 noise 와 EKF 의 R 의 표준편차 (sigma_p, sigma_theta, sigma_par, sigma_perp) 에 곱하는 값'),
         DeclareLaunchArgument('seed', default_value='', description='noise seed (run k 는 seed+k)'),
         DeclareLaunchArgument('k_alpha', default_value=''),
         DeclareLaunchArgument('v_ref', default_value=''),
@@ -169,6 +171,9 @@ def generate_launch_description():
                            ('gate_timeout', float)):
             if arg(name):
                 over['waypoint_file' if name == 'waypoints' else name] = conv(arg(name))
+        if arg('noise_scale'):      # 01-01 시험: trcbf.yaml 의 표준편차에 곱한다 (주입 noise 와 EKF 의 R 이 같은 값을 쓴다)
+            scale, base = float(arg('noise_scale')), _ros_params(trcbf_cfg)
+            over.update({k: scale * float(base[k]) for k in ('sigma_p', 'sigma_theta', 'sigma_par', 'sigma_perp')})
         # 모든 방법이 같은 설정 (데드밴드 포함) 으로 돈다 (12-02부터 mrcbf, cccbf 도 데드밴드와 정지 후보를 쓴다)
         if arg('margin'):
             over['margin'] = truthy(arg('margin'))

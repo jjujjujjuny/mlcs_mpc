@@ -778,8 +778,9 @@ class Panel(QtWidgets.QWidget):
         self.tc_v.setValue(e['v'])
         self.tc_l.setValue(e['l'])
         self.tc_ka.setValue(e['ka'])
-        for w in (self.tc_rev, self.tc_db, self.tc_qv):     # 조합 C 기본 (trcbf.yaml) 그대로
+        for w in (self.tc_db, self.tc_qv):     # 조합 C 기본 (trcbf.yaml) 그대로
             w.setChecked(True)
+        self.tc_rev.setChecked(e['rev'])       # 01-01 시험 (후진 끔) 만 꺼진다
         self.tc_margin.setChecked(e['margin'])
         self.tc_seed.setValue(e['seed'])
         self.tc_tag.setText(e['tag'])
@@ -799,10 +800,12 @@ class Panel(QtWidgets.QWidget):
         e = self._exp_spec(n)
         now = dict(scen=self.tc_scen.currentData(), method=self.tc_method.currentText(), noise=self.tc_noise.currentText(),
                    seed=self.tc_seed.value(), tag=self.tc_tag.text().strip(), margin=self.tc_margin.isChecked(),
-                   v=round(self.tc_v.value(), 2), l=round(self.tc_l.value(), 2), ka=round(self.tc_ka.value(), 1))
-        d = [f'{k}: 번호 {e[k]} ≠ 지금 {now[k]}' for k in e if now[k] != e[k]]
-        if not (self.tc_rev.isChecked() and self.tc_db.isChecked() and self.tc_qv.isChecked()):
-            d.append('후진·데드밴드·Q(v) 중 꺼진 것')
+                   v=round(self.tc_v.value(), 2), l=round(self.tc_l.value(), 2), ka=round(self.tc_ka.value(), 1),
+                   rev=self.tc_rev.isChecked())
+        # 측정 주기·noise 배율 (01-01 시험) 은 칸이 없고 번호의 값이 그대로 들어간다 (_tc_opts)
+        d = [f'{k}: 번호 {e[k]} ≠ 지금 {now[k]}' for k in now if now[k] != e[k]]
+        if not (self.tc_db.isChecked() and self.tc_qv.isChecked()):
+            d.append('데드밴드·Q(v) 중 꺼진 것')
         if self.tc_gamma.currentText() != '0.95':
             d.append('γ ≠ 0.95')
         return d
@@ -855,6 +858,7 @@ class Panel(QtWidgets.QWidget):
                 f'seed:={self.tc_seed.value()}'] \
             + ([f'tag:={self.tc_tag.text().strip()}'] if self.tc_tag.text().strip() else []) \
             + ([f'exp:={self.tc_exp.currentData()}'] if self.tc_exp.currentData() else []) \
+            + (X.extra_opts(self._exp_spec(self.tc_exp.currentData())) if self.tc_exp.currentData() else []) \
             + X.gate_opts(self._tc_gate())
 
     def _tc_gate(self):

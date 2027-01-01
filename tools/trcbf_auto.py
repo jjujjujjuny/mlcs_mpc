@@ -488,11 +488,11 @@ def analyze(csv_path, meta, center):
 
 
 def yaml_vehicle():
-    """trcbf_ros/config/trcbf.yaml 의 d, r_car (12-22: 0.175, 0.30). 빌드가 옛 설정을 쓰는지 대조용"""
+    """trcbf_ros/config/trcbf.yaml 의 d, r_car (12-22: 0.175, 0.30) 와 noise 표준편차. 빌드가 옛 설정을 쓰는지 대조용"""
     out = {}
     try:
         for line in open(os.path.join(ROOT, 'src', 'trcbf_ros', 'config', 'trcbf.yaml')):
-            m = re.match(r'\s+(d|r_car):\s*([0-9.]+)', line)
+            m = re.match(r'\s+(d|r_car|sigma_p|sigma_theta|sigma_par|sigma_perp):\s*([0-9.]+)', line)
             if m:
                 out[m.group(1)] = float(m.group(2))
     except OSError:
@@ -526,8 +526,8 @@ def config_mismatch(meta, e, csv_name, gate=None):
         except (TypeError, ValueError):
             return str(a) != str(b)
     for k, v in (('method', e['method']), ('noise', e['noise']), ('v_ref', e['v']), ('lookahead', e['l']),
-                 ('k_alpha', e['ka']), ('margin', e['margin']), ('gamma', 0.95), ('reverse', True),
-                 ('v_dead', 0.105)):
+                 ('k_alpha', e['ka']), ('margin', e['margin']), ('gamma', 0.95), ('reverse', e['rev']),
+                 ('v_dead', 0.105), ('meas_rate', e['rate'])):
         if k == 'margin' or k == 'reverse':
             if bool(c.get(k)) != bool(v):
                 bad.append(f'{k} {c.get(k)} ≠ {v}')
@@ -537,8 +537,9 @@ def config_mismatch(meta, e, csv_name, gate=None):
         elif ne(c.get(k), v):
             bad.append(f'{k} {c.get(k)} ≠ {v}')
     for k, v in yaml_vehicle().items():
+        v = v * e['nscale'] if k.startswith('sigma_') else v       # 01-01 시험: noise_scale
         if ne(c.get(k), v):
-            bad.append(f'{k} {c.get(k)} ≠ trcbf.yaml {v} (빌드가 옛 설정?)')
+            bad.append(f'{k} {c.get(k)} ≠ {v:g} (trcbf.yaml × 배율, 빌드가 옛 설정?)')
     if not str(meta.get('solver', '')).startswith('clarabel'):
         bad.append(f"solver {meta.get('solver')} ≠ clarabel (빌드가 12-31 이전 코드?)")
     if ('rows numba' in str(meta.get('solver', ''))) != yaml_compiled():
@@ -576,6 +577,11 @@ CRITERIA = """판정 기준 (src/trcbf_ros README 2026-12-31 세션):
 - 판단이 애매하면 ok=true 로 두고 reason 에 주의점을 적는다. 확실한 이상만 ok=false."""
 
 
+TEST_NOTE = """시험 run (01-01) 이다: 1~24 번에서 설정 하나 (후진 끔, 측정 5 Hz, noise 1.5 배 중 하나) 만 바꿨다. 아래 직전 run 들은 설정이 다를 수
+있으므로 feasible %, 거리, 속도가 그것과 다른 것은 이상이 아니라 결과다. 장비·로그 이상과 설정 불일치만 본다.
+"""
+
+
 GATE_NOTE = """게이트 출발 모드 (웨이포인트 {gate}): 노드는 출발 뒤 필터 없이 게이트까지 달리고, 게이트를 지나는 순간 run 을
 시작한다 (csv t = 0 = 게이트, json gate 필드 = 통과 옆 오차·속도·heading·접근 시간). 이 모드에서는 stop_reason 'QP infeasible …'
 로 끝난 run 이 예상 가능한 결과 (필터의 계산 실패 — 비교 대상) 이지 고장이 아니다. 그때 바퀴 수가 목표보다 적은 것도 이상이 아니다.
@@ -585,12 +591,12 @@ GATE_NOTE = """게이트 출발 모드 (웨이포인트 {gate}): 노드는 출�
 def build_prompt(n, e, meta, res, prev, laps_target, gate=None):
     c = meta.get('config', {})
     cfg = {k: c.get(k) for k in ('method', 'noise', 'seed', 'v_ref', 'lookahead', 'k_alpha', 'margin', 'gamma',
-                                 'reverse', 'v_dead', 'obs_s', 'obs_d', 'obs_r', 'r_car', 'v_max', 'waypoint_file')}
+                                 'reverse', 'meas_rate', 'sigma_p', 'sigma_theta', 'sigma_par', 'sigma_perp', 'v_dead', 'obs_s', 'obs_d', 'obs_r', 'r_car', 'v_max', 'waypoint_file')}
     return f"""너는 F1TENTH 실차 TRCBF 실험의 run 검수자다. 방금 끝난 run 하나가 정상인지 판정한다. 도구는 없다.
 
 실험 번호 {n} / 기대 설정: 장면 {e['scen']}, method {e['method']}, noise {e['noise']}, seed {e['seed']}, v_ref {e['v']},
-lookahead {e['l']}, k_alpha {e['ka']}, margin {e['margin']}, gamma 0.95, 후진 켬, v_dead 0.105. 목표 {laps_target} 바퀴.
-
+lookahead {e['l']}, k_alpha {e['ka']}, margin {e['margin']}, gamma 0.95, 후진 {'켬' if e['rev'] else '끔'}, 측정 {e['rate']:g} Hz, noise 배율 {e['nscale']:g}, v_dead 0.105. 목표 {laps_target} 바퀴.
+{TEST_NOTE if n in X.TEST_OF else ''}
 json config 실제값: {json.dumps(cfg, ensure_ascii=False)}
 json: seed {meta.get('seed')}, stop_reason {meta.get('stop_reason')!r}, rows {meta.get('rows')}, infeasible {meta.get('infeasible')},
       bench {meta.get('bench')}, obstacles_xy_rho {meta.get('obstacles_xy_rho')}
@@ -810,7 +816,7 @@ class Auto:
     def stall_window(self, n):
         if self.a.stall is not None:
             return self.a.stall
-        return STALL_WINDOW_EXP2 if n > X.N_EXP1 else STALL_WINDOW
+        return STALL_WINDOW_EXP2 if X.N_EXP1 < n <= X.N_EXP2 else STALL_WINDOW
 
     def run_one(self, n):
         """→ dict(ok, reason, …). Stop 은 위로 던진다."""
