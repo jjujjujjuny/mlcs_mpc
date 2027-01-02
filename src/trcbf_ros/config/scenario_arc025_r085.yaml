@@ -1,0 +1,11 @@
+# 시나리오 arc025_r085 (2027-01-02): arc025 의 큰 원을 r 0.80 에서 0.85 로 키우고, 안전 원이 경로를 넘는 깊이는 23 cm 그대로 둔다 (d 0.92).
+# 원의 중심은 mocap 좌표 (0.080, 0.262) 이다 (arc025 는 (0.127, 0.278)). 맞은편 직선에서 안전 원 (0.85 + r_car 0.30) 까지의 거리가
+# 39 cm 에서 29 cm 가 된다 (arc015 와 같다). 맞은편에서 MR-CBF 만 반응하는지 보는 장면이다. 게이트는 190 을 쓴다.
+# 장애물은 가상이다.
+name: arc025_r085
+description: a 0.85 m circle whose safety boundary crosses the path by 23 cm (r_car 0.30), as in arc025, and lies 29 cm from the opposite straight
+path: {kind: file, file: o_track.csv}
+start: {s: 0.0}
+obstacles:
+  - {shape: circle, size: {r: 0.85}, at: {s: 3.1, d: 0.92}}
+end: {laps: 1, time_limit: 60}

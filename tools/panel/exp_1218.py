@@ -12,9 +12,9 @@ PyQt·ROS 없이 돈다 (젯슨에서 시험 가능).
   실험 3 (01-02)  arc025 (arc015 의 큰 원을 경로 쪽으로 10 cm), aniso 다음 iso, seed 1~4 × (trcbf ET, mrcbf EM, cccbf_eta EC), 8 바퀴
           실험 2 바로 뒤 번호 (41~64: aniso 41~52, iso 53~64). k_alpha 4, v_ref 1.25, lookahead 0.91 이고, 나머지는 1~24 와 같다 (게이트 190 도).
           커밋 901aa4d 의 41~64 (arc020, 5 cm, k_alpha 5, v_ref 1.5, DT·DM·DC) 를 바꾼 것이다.
-  후보 시험 (01-02)  실험 3 과 다른 조건 둘을 seed 1 로 한 번씩 (aniso 세 방법, iso 세 방법), 8 바퀴
-          65~70  arc030 (15 cm), k_alpha 4, v_ref 1.25, lookahead 0.91 (FT·FM·FC)
-          71~76  arc020 (5 cm), 나머지는 1~24 와 같다: k_alpha 5, v_ref 1.5, lookahead 0.99 (DT·DM·DC)
+  후보 시험 (01-02)  65~70  arc025_r085 (원 r 0.85, 경로를 넘는 깊이는 arc025 와 같은 23 cm), seed 1 로 한 번씩
+          (aniso 65~67, iso 68~70: trcbf GT, mrcbf GM, cccbf_eta GC), 나머지는 41~64 와 같다. 맞은편 직선에서 mrcbf 만 반응하는지 본다.
+          커밋 6dbc42f 의 65~76 (arc030 FT·FM·FC, arc020 DT·DM·DC) 은 뺐다.
   01-01~02 에 41~99 를 쓰던 시험들 (후진 끔, 5 Hz, noise 1.5 배, z 1.64, 콘 장면 등) 은 표에서 뺐다. 그 번호의 뜻은 README 에 있다.
   12-22 까지의 표는 git 0ccc88c 에 있다.
 """
@@ -37,8 +37,7 @@ KA = 5.0                    # k_alpha 기본값 (41~70 만 아래에서 4 로 �
 BASE = dict(rev=True, rate=10.0, nscale=1.0)       # 후진 허용, 측정 [Hz], 주입 noise 표준편차의 배율 (지금 표는 모두 이 값)
 # 01-02 에 더한 것: (이름, tag 첫 글자, 1~40 의 설정에서 바꾸는 것, 장면, seed 들). lookahead = 0.5 + 0.33·v_ref
 MOVED = ('실험3 [큰 원 10 cm]', 'E', dict(v=1.25, l=0.91, ka=4.0), 'arc025', (1, 2, 3, 4))
-CANDS = (('후보 [큰 원 15 cm]', 'F', dict(v=1.25, l=0.91, ka=4.0), 'arc030', (1,)),
-         ('후보 [큰 원 5 cm]', 'D', {}, 'arc020', (1,)))
+CANDS = (('후보 [원 0.85 m]', 'G', dict(v=1.25, l=0.91, ka=4.0), 'arc025_r085', (1,)),)
 TEST_OF = {}                # 번호 → 위의 항목 (바꾸는 것은 exp_spec 이 쓴다)
 for _t in (MOVED,) + CANDS:
     for _nz in ('aniso', 'iso'):
@@ -46,7 +45,7 @@ for _t in (MOVED,) + CANDS:
             for _m, _c in _METHODS[:3]:
                 EXP_1218.append((_t[3], _m, _nz, _sd, _t[1] + _c, False))
                 TEST_OF[len(EXP_1218)] = _t
-N_EXP = len(EXP_1218)       # 84 (BCBF) 또는 76
+N_EXP = len(EXP_1218)       # 78 (BCBF) 또는 70
 SLOW_LAST = N_EXP1 // 2     # aniso 대체 (1.0 m/s) 가 적용되는 마지막 번호
 ANISO_CHECK = tuple(range(1, len(_METHODS) + 1))   # seed 1 의 aniso run
 
