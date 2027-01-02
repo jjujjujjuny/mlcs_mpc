@@ -5,12 +5,16 @@ PyQt·ROS 없이 돈다 (젯슨에서 시험 가능).
 
   실험 1  arc015, aniso 다음 iso, seed 1~4 × (trcbf AT/IT, mrcbf AM/IM, cccbf_eta AC/IC), 8 바퀴
           1~24 번 (aniso 1~12, 12-22 와 같은 번호). BCBF = True 면 bcbf AB/IB 가 더해져 1~32 번 (aniso 1~16)
-  k_alpha 는 모두 5 (12-31 저녁에 실험 1 을 6 으로 돌린 것은 csv 이름에 _ka6, 01-01 에 5 로 되돌림).
-  모두 v_ref 1.5 · lookahead 0.99. aniso 대체 (slow) 면 aniso 번호만 1.0 · 0.83 · 3.
+  실험 1, 2 의 k_alpha 는 모두 5 (12-31 저녁에 실험 1 을 6 으로 돌린 것은 csv 이름에 _ka6, 01-01 에 5 로 되돌림).
+  실험 1, 2 는 모두 v_ref 1.5 · lookahead 0.99. aniso 대체 (slow) 면 aniso 번호만 1.0 · 0.83 · 3.
   실험 2  side030, trcbf iso, seed 1~8 × (margin 끔 M0, 켬 M1), 8 바퀴 — 실험 1 바로 뒤 번호 (25~40, BCBF = True 면 33~48)
           모든 실차 결과를 같은 코드 (Clarabel, numba) 로 얻으려고 같이 다시 돈다.
-  실험 3 (01-02)  arc020 (arc015 의 큰 원을 경로 쪽으로 5 cm), aniso 다음 iso, seed 1~4 × (trcbf DT, mrcbf DM, cccbf_eta DC), 8 바퀴
-          실험 2 바로 뒤 번호 (41~64: aniso 41~52, iso 53~64). 장면 말고는 1~24 와 모두 같다 (게이트 190 도).
+  실험 3 (01-02)  arc025 (arc015 의 큰 원을 경로 쪽으로 10 cm), aniso 다음 iso, seed 1~4 × (trcbf ET, mrcbf EM, cccbf_eta EC), 8 바퀴
+          실험 2 바로 뒤 번호 (41~64: aniso 41~52, iso 53~64). k_alpha 4, v_ref 1.25, lookahead 0.91 이고, 나머지는 1~24 와 같다 (게이트 190 도).
+          커밋 901aa4d 의 41~64 (arc020, 5 cm, k_alpha 5, v_ref 1.5, DT·DM·DC) 를 바꾼 것이다.
+  후보 시험 (01-02)  실험 3 과 다른 조건 둘을 seed 1 로 한 번씩 (aniso 세 방법, iso 세 방법), 8 바퀴
+          65~70  arc030 (15 cm), k_alpha 4, v_ref 1.25, lookahead 0.91 (FT·FM·FC)
+          71~76  arc020 (5 cm), 나머지는 1~24 와 같다: k_alpha 5, v_ref 1.5, lookahead 0.99 (DT·DM·DC)
   01-01~02 에 41~99 를 쓰던 시험들 (후진 끔, 5 Hz, noise 1.5 배, z 1.64, 콘 장면 등) 은 표에서 뺐다. 그 번호의 뜻은 README 에 있다.
   12-22 까지의 표는 git 0ccc88c 에 있다.
 """
@@ -29,17 +33,20 @@ EXP_1218 = [('arc015', m, nz, sd, ('A' if nz == 'aniso' else 'I') + t, False)
 N_EXP1 = len(EXP_1218)      # 실험 1 의 마지막 번호: 32 (BCBF) 또는 24
 EXP_1218 += [('side030', 'trcbf', 'iso', sd, 'M1' if mg else 'M0', mg) for sd in range(1, 9) for mg in (False, True)]
 N_EXP2 = len(EXP_1218)      # 실험 2 의 마지막 번호: 48 (BCBF) 또는 40
-KA = 5.0                    # k_alpha (모든 번호)
-BASE = dict(rev=True, rate=10.0, nscale=1.0)       # 후진 허용, 측정 [Hz], 주입 noise 표준편차의 배율 (1~40)
-# 실험 3 (01-02): (이름, tag 첫 글자, BASE 에서 바꾸는 것)
-MOVED = ('큰 원 5 cm', 'D', {})
-TEST_OF = {}                # 번호 → 실험 3 의 항목 (BASE 에서 바꾸는 것이 있으면 exp_spec 이 쓴다)
-for _nz in ('aniso', 'iso'):
-    for _sd in (1, 2, 3, 4):
-        for _m, _c in _METHODS[:3]:
-            EXP_1218.append(('arc020', _m, _nz, _sd, MOVED[1] + _c, False))
-            TEST_OF[len(EXP_1218)] = MOVED
-N_EXP = len(EXP_1218)       # 72 (BCBF) 또는 64
+KA = 5.0                    # k_alpha 기본값 (41~70 만 아래에서 4 로 바꾼다)
+BASE = dict(rev=True, rate=10.0, nscale=1.0)       # 후진 허용, 측정 [Hz], 주입 noise 표준편차의 배율 (지금 표는 모두 이 값)
+# 01-02 에 더한 것: (이름, tag 첫 글자, 1~40 의 설정에서 바꾸는 것, 장면, seed 들). lookahead = 0.5 + 0.33·v_ref
+MOVED = ('실험3 [큰 원 10 cm]', 'E', dict(v=1.25, l=0.91, ka=4.0), 'arc025', (1, 2, 3, 4))
+CANDS = (('후보 [큰 원 15 cm]', 'F', dict(v=1.25, l=0.91, ka=4.0), 'arc030', (1,)),
+         ('후보 [큰 원 5 cm]', 'D', {}, 'arc020', (1,)))
+TEST_OF = {}                # 번호 → 위의 항목 (바꾸는 것은 exp_spec 이 쓴다)
+for _t in (MOVED,) + CANDS:
+    for _nz in ('aniso', 'iso'):
+        for _sd in _t[4]:
+            for _m, _c in _METHODS[:3]:
+                EXP_1218.append((_t[3], _m, _nz, _sd, _t[1] + _c, False))
+                TEST_OF[len(EXP_1218)] = _t
+N_EXP = len(EXP_1218)       # 84 (BCBF) 또는 76
 SLOW_LAST = N_EXP1 // 2     # aniso 대체 (1.0 m/s) 가 적용되는 마지막 번호
 ANISO_CHECK = tuple(range(1, len(_METHODS) + 1))   # seed 1 의 aniso run
 
@@ -50,14 +57,15 @@ def exp_spec(n, slow=False):
         raise ValueError(f'실험 번호는 1~{N_EXP}: {n}')
     sc, m, nz, sd, tag, mg = EXP_1218[n - 1]
     v, l, ka = (1.0, 0.83, 3.0) if (n <= SLOW_LAST and slow) else (1.5, 0.99, KA)
-    return dict(scen=sc, method=m, noise=nz, seed=sd, tag=tag, margin=mg, v=v, l=l, ka=ka,
-                **{**BASE, **(TEST_OF[n][2] if n in TEST_OF else {})})
+    return {**dict(scen=sc, method=m, noise=nz, seed=sd, tag=tag, margin=mg, v=v, l=l, ka=ka),
+            **BASE, **(TEST_OF[n][2] if n in TEST_OF else {})}
 
 
 def exp_label(n):
     sc, m, nz, sd, tag, mg = EXP_1218[n - 1]
-    kind = f'실험3 [{TEST_OF[n][0]}]' if n in TEST_OF else '실험1' if n <= N_EXP1 else '실험2'
-    return f'{n:2d}  {kind} {sc} {m} {nz} seed {sd} {tag}' + (' margin' if mg else '') + f" ka{exp_spec(n)['ka']:g}"
+    kind = TEST_OF[n][0] if n in TEST_OF else '실험1' if n <= N_EXP1 else '실험2'
+    return f'{n:2d}  {kind} {sc} {m} {nz} seed {sd} {tag}' + (' margin' if mg else '') + f" ka{exp_spec(n)['ka']:g}" \
+        + (f" v{exp_spec(n)['v']:g}" if n in TEST_OF else '')
 
 
 def trcbf_opts(ka, noise, margin, seed, tag='', exp=0, reverse=True, qv=True, dead=True, gamma='0.95'):

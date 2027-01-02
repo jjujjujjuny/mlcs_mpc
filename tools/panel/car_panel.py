@@ -551,9 +551,9 @@ class Panel(QtWidgets.QWidget):
             g.addWidget(QtWidgets.QLabel(lab), 0, 2 * c)
             g.addWidget(w, 0, 2 * c + 1)
         self.tc_scen = nofocus(QtWidgets.QComboBox())
-        self._tc_fill_scen(['side1', 'side040', 'side030', 'arc015', 'arc020'])    # 젯슨 목록이 오면 다시 채운다 (reload_lists)
+        self._tc_fill_scen(['side1', 'side040', 'side030', 'arc015', 'arc020', 'arc025', 'arc030'])    # 젯슨 목록이 오면 다시 채운다 (reload_lists)
         self.tc_scen.setToolTip('src/trcbf_ros/config/scenario_<이름>.yaml (젯슨 목록)\n'
-                                'side040 = side1 (경로 옆 0.4 m), side030 = 0.3 m, arc015 = 큰 원 경계를 따라 1.15 m, arc020 = arc015 의 원을 경로 쪽으로 5 cm\n'
+                                'side040 = side1 (경로 옆 0.4 m), side030 = 0.3 m, arc015 = 큰 원 경계를 따라 1.15 m, arc020·025·030 = arc015 의 원을 경로 쪽으로 5·10·15 cm\n'
                                 'method none 이면 장애물은 RViz 에만 보이고 피하지 않는다')
         g.addWidget(QtWidgets.QLabel('장애물'), 1, 0)
         g.addWidget(self.tc_scen, 1, 1, 1, 5)
@@ -749,7 +749,7 @@ class Panel(QtWidgets.QWidget):
         self.remote(args)
 
     # 12-18 최종 세션 40 run: (장면, method, noise, seed, tag, margin) — 표는 tools/panel/exp_1218.py 한 곳
-    #   (젯슨 자동 진행기 tools/trcbf_auto.py 도 같은 표를 쓴다). v 1.5 · L 0.99 · k_alpha 5 (aniso 대체면 1.0·0.83·3)
+    #   (젯슨 자동 진행기 tools/trcbf_auto.py 도 같은 표를 쓴다). 1~40 은 v 1.5 · L 0.99 · k_alpha 5 (aniso 대체면 1.0·0.83·3), 41~70 은 1.25 · 0.91 · 4, 71~76 은 1~40 과 같다
     EXP_1218 = X.EXP_1218
 
     def _exp_spec(self, n):
