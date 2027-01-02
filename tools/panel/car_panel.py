@@ -749,7 +749,7 @@ class Panel(QtWidgets.QWidget):
         self.remote(args)
 
     # 12-18 최종 세션 40 run: (장면, method, noise, seed, tag, margin) — 표는 tools/panel/exp_1218.py 한 곳
-    #   (젯슨 자동 진행기 tools/trcbf_auto.py 도 같은 표를 쓴다). 1~40 은 v 1.5 · L 0.99 · k_alpha 5 (aniso 대체면 1.0·0.83·3), 41~70 은 1.25 · 0.91 · 4
+    #   (젯슨 자동 진행기 tools/trcbf_auto.py 도 같은 표를 쓴다). 1~40 은 v 1.5 · L 0.99 · k_alpha 5 (aniso 대체면 1.0·0.83·3), 41~71 은 1.25 · 0.91 · 4
     EXP_1218 = X.EXP_1218
 
     def _exp_spec(self, n):

@@ -14,6 +14,7 @@ PyQt·ROS 없이 돈다 (젯슨에서 시험 가능).
           커밋 901aa4d 의 41~64 (arc020, 5 cm, k_alpha 5, v_ref 1.5, DT·DM·DC) 를 바꾼 것이다.
   후보 시험 (01-02)  65~70  arc025_r085 (원 r 0.85, 경로를 넘는 깊이는 arc025 와 같은 23 cm), seed 1 로 한 번씩
           (aniso 65~67, iso 68~70: trcbf GT, mrcbf GM, cccbf_eta GC), 나머지는 41~64 와 같다. 맞은편 직선에서 mrcbf 만 반응하는지 본다.
+          71  70 번 (iso, seed 1, cccbf_eta) 에서 후진만 끈 것 (RC).
           커밋 6dbc42f 의 65~76 (arc030 FT·FM·FC, arc020 DT·DM·DC) 은 뺐다.
   01-01~02 에 41~99 를 쓰던 시험들 (후진 끔, 5 Hz, noise 1.5 배, z 1.64, 콘 장면 등) 은 표에서 뺐다. 그 번호의 뜻은 README 에 있다.
   12-22 까지의 표는 git 0ccc88c 에 있다.
@@ -45,7 +46,9 @@ for _t in (MOVED,) + CANDS:
             for _m, _c in _METHODS[:3]:
                 EXP_1218.append((_t[3], _m, _nz, _sd, _t[1] + _c, False))
                 TEST_OF[len(EXP_1218)] = _t
-N_EXP = len(EXP_1218)       # 78 (BCBF) 또는 70
+EXP_1218.append(('arc025_r085', 'cccbf_eta', 'iso', 1, 'RC', False))     # 71: 70 번에서 후진만 끔
+TEST_OF[len(EXP_1218)] = ('후보 [원 0.85 m, 후진 끔]', 'R', dict(CANDS[0][2], rev=False), 'arc025_r085', (1,))
+N_EXP = len(EXP_1218)       # 79 (BCBF) 또는 71
 SLOW_LAST = N_EXP1 // 2     # aniso 대체 (1.0 m/s) 가 적용되는 마지막 번호
 ANISO_CHECK = tuple(range(1, len(_METHODS) + 1))   # seed 1 의 aniso run
 
